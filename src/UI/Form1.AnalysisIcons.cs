@@ -33,6 +33,7 @@ public partial class Form1
 
     private void SetAnalysisChampionIconSource(string catalog, string icons)
     {
+        UpdateKnownPatch(catalog);
         if (IsDisposed || Disposing) return;
         var champions = LoadChampionCatalog(catalog);
         analysisChampionIconPaths.Clear();

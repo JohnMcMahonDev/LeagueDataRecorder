@@ -27,10 +27,6 @@ internal class SessionData
 
         startTime = DateTime.Now;
         endTime = DateTime.MaxValue;
-        gameCount = 0;
-
-        gameRecords = new List<GameRecord>();
-
         this.allyTeam = allyTeam;
         this.enemyTeam = enemyTeam;
     }
@@ -85,10 +81,6 @@ internal class ChampSelectData
         startTime = DateTime.Now;
         endTime = DateTime.MaxValue;
 
-        allyBans = new List<int>();
-        allyPicks = new List<int>();
-        enemyBans = new List<int>();
-        enemyPicks = new List<int>();
     }
 
     public void AddDraftAction(string type, int championId, bool isAlly)
@@ -138,11 +130,6 @@ internal class GameData
         startTime = DateTime.Now;
         endTime = DateTime.MaxValue;
 
-        frames = new List<string>();
-
-        gameId = null;
-
-        mediaTiming = new GameMediaTiming();
     }
 }
 
@@ -242,6 +229,10 @@ internal sealed class GameMediaTiming
     public double? VideoFirstFrameEndSeconds { get; set; }
     public double? VideoDurationSeconds { get; set; }
     public int? VideoFrameCount { get; set; }
+    public int? VideoEncodedSampleCount { get; set; }
+    public int? VideoFirstRecordedFrameNumber { get; set; }
+    public int? VideoLastNativeFrameNumber { get; set; }
+    public string? VideoEncodingMode { get; set; }
     public double? VideoMaximumFrameCallbackGapSeconds { get; set; }
     public string? AudioCaptureError { get; set; }
     public bool AudioTrimmed { get; set; }

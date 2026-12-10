@@ -7,7 +7,10 @@ namespace League_Data_Recorder;
 
 internal sealed class CommsAnalysisReport
 {
-    public const int CurrentVersion = 12;
+    public const int CurrentVersion = 22;
+    public string InputStamp { get; set; } = "";
+    public bool CallDetectionEnabled { get; set; } = true;
+    public bool OutlookEnabled { get; set; } = true;
     public CommsOutlookReport? Outlook { get; set; }
     public int Version { get; set; } = CurrentVersion;
     public bool HasTimedWords { get; set; }
@@ -20,10 +23,11 @@ internal sealed class CommsAnalysisReport
     public string ObjectiveMethod { get; set; } = CommsAnalysis.ObjectiveCountingRule;
     public string RoamMethod { get; set; } = CommsAnalysis.RoamCountingRule;
     public string CalloutMethod { get; set; } = "Spell and tracking callouts: " + CommsAnalysis.SummonerCountingRule + " " + CommsAnalysis.UltimateCountingRule + " " + CommsAnalysis.JungleCountingRule +
-        " The caller's own spell callouts are excluded. Text fragments are reconstructed independently of speech duration. Named target context expires 8s after the supporting statement. Ambiguous spell owners remain explicitly unresolved; questions, praise and past hypotheticals are excluded. Callouts are attributed once using consistent word speakers and non-overlap anchors; unresolved overlap remains separate. Counts describe what was said, not verified cooldowns or accuracy.";
+        " The caller's own spell callouts are excluded. Text fragments are reconstructed independently of speech duration. Named target context expires 8s after the supporting statement. Ambiguous spell owners remain explicitly unresolved. Information questions, praise and past hypotheticals are excluded; declarative confirmation tags and named enemy event shorthand are marked uncertain. Tracking can use audio timestamps when the game clock is unavailable. Callouts are attributed once using consistent word speakers and non-overlap anchors; unresolved overlap remains separate. Counts describe what was said, not verified cooldowns or accuracy.";
     public List<string> Notes { get; set; } = new();
     public List<CommsAnalysisPlayer> Players { get; set; } = new();
     public List<CommsFightWindow> Fights { get; set; } = new();
+    public ObjectivePreparationReport Preparation { get; set; } = new([], "No objective preparation analysis yet.");
     public List<CommsAnalysisFinding> Findings { get; set; } = new();
 }
 
@@ -138,15 +142,18 @@ internal static partial class CommsAnalysis
     }
     private sealed record Kill(double Time, HashSet<Player> Participants, int? KillerTeam, Player? Killer, Player? Victim);
     internal static CommsAnalysisReport Analyze(string gamePath, TranscriptionResult transcript,
-        IReadOnlyDictionary<string, string> roles, LeagueAliasCatalog catalog, CancellationToken token = default)
+        IReadOnlyDictionary<string, string> roles, LeagueAliasCatalog catalog, CancellationToken token = default,
+        bool detectCalls = true, bool includeOutlook = true)
     {
         token.ThrowIfCancellationRequested();
-        var report = new CommsAnalysisReport { Game = Path.GetFileName(gamePath), Transcript = transcript.JsonPath };
-        using var post = ReadJson(gamePath + "_ParsedPostGameData.json");
+        var report = new CommsAnalysisReport { Game = Path.GetFileName(gamePath), Transcript = transcript.JsonPath,
+            CallDetectionEnabled = detectCalls, OutlookEnabled = includeOutlook };
+        if (!detectCalls) report.Notes.Add("Call detection is disabled in Settings → Analysis.");
+        using var post = ReadOptional(gamePath + "_ParsedPostGameData.json", report);
         using var live = ReadOptional(gamePath + "_ParsedGameData.json", report);
-        var players = ReadPlayers(post.RootElement, live?.RootElement ?? default, catalog);
+        var players = ReadPlayers(post?.RootElement ?? default, live?.RootElement ?? default, catalog, gamePath);
         report.AudioToGameSeconds = AudioToGameOffset(gamePath, transcript, report);
-        report.Notes.Add("All results are generated automatically. Enemy summoner/ultimate cooldowns and spell casts are not recorded, so callout accuracy and poisoned-comms scores are not evaluated. Availability details describe the speaker's words, not verified game state.");
+        report.Notes.Add("Callouts are automatic estimates from the transcript. Enemy cooldowns and spell casts are unavailable for verifying their accuracy.");
         if (players.Count(p => p.Ally == false && p.Role == "jungle") != 1)
             report.Notes.Add("Enemy jungle role is unavailable or ambiguous. Only explicit phrases such as 'enemy jungler' can be counted; champion-name tracking is disabled.");
         if (!(transcript.Words ?? []).Any(ValidWord))
@@ -163,7 +170,7 @@ internal static partial class CommsAnalysis
         var fightSpans = Roles.ToDictionary(r => r, _ => new List<(double Start, double End, double Weight)>());
         double? offset = report.AudioToGameSeconds;
         double? duration = Number(Get(live?.RootElement ?? default, "gameInfo"), "duration")
-            ?? Number(Get(post.RootElement, "gameInfo"), "gameLength");
+            ?? Number(Get(post?.RootElement ?? default, "gameInfo"), "gameLength");
         foreach (var word in valid)
         {
             token.ThrowIfCancellationRequested();
@@ -197,11 +204,11 @@ internal static partial class CommsAnalysis
             Share = i < 5 && assignedRoles.Contains(r) && playerSeconds > 0 ? seconds[r] / playerSeconds * 100 : null,
             FightSeconds = fightAvailable ? fightSeconds[r] : null,
             FightShare = fightAvailable && i < 5 && assignedRoles.Contains(r) && playerFightSeconds > 0 ? fightSeconds[r] / playerFightSeconds * 100 : null,
-            JungleMentions = offset.HasValue ? 0 : null,
+            JungleMentions = detectCalls ? 0 : null,
         }).ToList();
 
-        report.Findings = DetectCallouts(transcript.Words ?? [], roles, players, catalog, offset, duration, token);
-        report.Findings.AddRange(DetectObjectiveCalls(transcript.Words ?? [], roles, offset, token));
+        report.Findings = detectCalls
+            ? DetectAllCallouts(transcript.Words ?? [], roles, players, catalog, offset, duration, token) : [];
         foreach (var row in report.Players)
         {
             row.SummonerCallouts = report.Findings.Count(f => f.Role == row.Role && f.Category == "Summoner");
@@ -215,21 +222,51 @@ internal static partial class CommsAnalysis
             row.RoamCalls = report.Findings.Count(f => f.Role == row.Role && f.Category == "Roam");
         }
         report.Findings = report.Findings.OrderBy(f => f.AudioSeconds).ThenBy(f => f.Category, StringComparer.Ordinal).ToList();
-        report.Outlook = CommsOutlook.Read(gamePath, transcript, roles);
+        report.Preparation = detectCalls ? ObjectivePreparation.Analyze(gamePath, transcript, offset)
+            : new([], "Objective preparation detection is disabled in Settings → Analysis.");
+        report.Outlook = includeOutlook ? CommsOutlook.Read(gamePath, transcript, roles)
+            : CommsOutlook.Empty("Outlook inference is disabled in Settings → Analysis.");
         return report;
+    }
+
+    internal static List<CommsAnalysisFinding> DetectTimelineCalls(string gamePath, TranscriptionResult transcript,
+        IReadOnlyDictionary<string, string> roles, LeagueAliasCatalog catalog, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var context = new CommsAnalysisReport();
+        using var post = ReadOptional(gamePath + "_ParsedPostGameData.json", context);
+        using var live = ReadOptional(gamePath + "_ParsedGameData.json", context);
+        var postData = post?.RootElement ?? default;
+        var liveData = live?.RootElement ?? default;
+        var players = ReadPlayers(postData, liveData, catalog, gamePath);
+        double? offset = AudioToGameOffset(gamePath, transcript, context);
+        double? duration = Number(Get(liveData, "gameInfo"), "duration")
+            ?? Number(Get(postData, "gameInfo"), "gameLength");
+        return DetectAllCallouts(transcript.Words ?? [], roles, players, catalog, offset, duration, token);
+    }
+
+    private static List<CommsAnalysisFinding> DetectAllCallouts(IEnumerable<WordResult> words,
+        IReadOnlyDictionary<string, string> roles, List<Player> players, LeagueAliasCatalog catalog,
+        double? offset, double? duration, CancellationToken token)
+    {
+        var findings = DetectCallouts(words, roles, players, catalog, offset, duration, token);
+        findings.AddRange(DetectObjectiveCalls(words, roles, offset, token));
+        return findings.OrderBy(f => f.AudioSeconds).ThenBy(f => f.Category, StringComparer.Ordinal).ToList();
     }
 
     private static bool InGame(CommsAnalysisFinding finding, double? duration) =>
         finding.GameSeconds is not double time || time >= 0 && (duration is not > 0 || time <= duration);
     private static bool ValidWord(WordResult w) => CommsSpeechIntervals.IsTimedWord(w);
-    private static List<Player> ReadPlayers(JsonElement post, JsonElement live, LeagueAliasCatalog catalog)
+    private static List<Player> ReadPlayers(JsonElement post, JsonElement live, LeagueAliasCatalog catalog, string? gamePath = null)
     {
         var result = new List<Player>();
-        int? local = (int?)Number(Get(post, "localPlayer"), "teamId");
+        int? local = gamePath is null ? RecordingTeamOwnership.FromPost(post) : RecordingTeamOwnership.Find(gamePath, post);
+        bool bothFalse = Items(Get(post, "teams")).Count() == 2 &&
+            Items(Get(post, "teams")).All(t => Boolean(t, "isPlayerTeam") == false);
         foreach (var team in Items(Get(post, "teams")))
         {
             int id = (int)(Number(team, "teamId") ?? 0);
-            bool? ally = Boolean(team, "isPlayerTeam") ?? (local.HasValue ? id == local : null);
+            bool? ally = local.HasValue ? id == local : bothFalse ? null : Boolean(team, "isPlayerTeam");
             foreach (var p in Items(Get(team, "players")))
             {
                 string champion = Text(p, "championName");
@@ -266,7 +303,37 @@ internal static partial class CommsAnalysis
                     if (catalog.Summoner(null, Text(Get(Get(p, "summonerSpells"), slot), "displayName")) is { } entry)
                         player.SpellIds.Add(entry.Id);
         }
+        if (result.Count == 0 && gamePath is not null)
+        {
+            try
+            {
+                foreach (string path in new[] { gamePath + "_game_context.json", gamePath + "_Audio_game_context.json" })
+                    if (File.Exists(path) && JsonSerializer.Deserialize<RoleGameContext>(File.ReadAllText(path), JsonOptions) is { } context)
+                    { AddSavedPlayers(result, context, catalog); break; }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        }
         return result;
+    }
+
+    // A saved, explicit roster can identify callout subjects without post-game files.
+    // It cannot reconstruct account names, event clocks or enemy spell loadouts.
+    private static void AddSavedPlayers(List<Player> result, RoleGameContext context, LeagueAliasCatalog catalog)
+    {
+        foreach (var (role, roster) in context.Roles.Where(r => Roles.Take(5).Contains(r.Key)))
+        foreach (bool ally in new[] { true, false })
+        {
+            string name = (ally ? roster.AlliedChampion : roster.OpposingChampion) ?? "";
+            int id = (ally ? roster.AlliedChampionId : roster.OpposingChampionId) ?? 0;
+            var entry = catalog.Champion(id, name);
+            if (name.Length == 0 && entry is null) continue;
+            var player = new Player { Champion = entry?.Name ?? name, ChampionId = entry?.Id ?? id,
+                Role = role, Ally = ally, Team = ally ? -2 : -1, Aliases = catalog.RoleNames(entry, name) };
+            if (ally)
+                foreach (var spell in roster.SummonerSpells.Where(s => s.Status.Equals("verified", StringComparison.OrdinalIgnoreCase)))
+                    if ((spell.Id ?? catalog.Summoner(null, spell.Name)?.Id) is int spellId) player.SpellIds.Add(spellId);
+            result.Add(player);
+        }
     }
     private static bool SameName(string a, string b) => a.Length > 0 && b.Length > 0 &&
         (a.Equals(b, StringComparison.OrdinalIgnoreCase) || a.Split('#')[0].Equals(b.Split('#')[0], StringComparison.OrdinalIgnoreCase));
@@ -385,7 +452,7 @@ internal static partial class CommsAnalysis
         try
         {
             string path = gamePath + "_MediaTiming.json";
-            if (!File.Exists(path)) { report.Notes.Add("No saved capture clock: game-clock tracking and teamfight timing are unavailable."); return null; }
+            if (!File.Exists(path)) { report.Notes.Add("No saved capture clock: calls can use audio timestamps; game-clock alignment and teamfight timing are unavailable."); return null; }
             var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(path), JsonOptions);
             VideoReviewTiming review = VideoReviewTiming.Read(gamePath);
             double? audioOrigin = MediaTimelineOrigins.Audio(timing, review);

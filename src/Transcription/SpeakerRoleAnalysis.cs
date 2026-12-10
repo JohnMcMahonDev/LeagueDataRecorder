@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -260,7 +261,7 @@ public static partial class TranscribeAudio
 
 internal static class SpeakerRoleScorer
 {
-    internal const int AlgorithmVersion = 4;
+    internal const int AlgorithmVersion = 6;
     internal static readonly string[] Roles = ["top", "jungle", "mid", "adc", "support"];
     private static readonly Regex TokenPattern = new(
         @"[\p{L}\p{Nd}]+(?:'[\p{L}\p{Nd}]+)*",
@@ -340,7 +341,7 @@ internal static class SpeakerRoleScorer
             speakers,
             roles,
             scores,
-            weights.Settings.MinimumAssignmentScore,
+            0,
             cancellationToken
         );
         var assignments = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -351,25 +352,19 @@ internal static class SpeakerRoleScorer
                 speakers,
                 roles,
                 scores,
-                weights.Settings.MinimumAssignmentScore,
+                0,
                 cancellationToken,
                 (speaker, role)
             );
             double margin = best.Total - alternative.Total;
-            // A one-to-one roster constraint can inflate the margin of a weak guess.
-            // With game context, require positive first-person ownership evidence as well.
-            bool accepted =
-                margin >= weights.Settings.MinimumAssignmentMargin
-                && (context is null || scores[speaker][role].OwnershipScore >= 4);
             decisions[speaker] = new RoleAssignmentDecision(
                 role,
                 scores[speaker][role].CombinedScore,
                 margin,
                 scores[speaker][role].OwnershipScore >= 5 ? "ownership_supported" : "weak",
-                accepted
+                true
             );
-            if (accepted)
-                assignments[speaker] = role;
+            assignments[speaker] = role;
         }
         // Complete a roster only when four evidence-supported players and all
         // non-player voices are already accounted for. Never force five labels on six ambiguous voices.
@@ -1025,47 +1020,6 @@ internal static class SpeakerRoleEvidence
             );
             if (time < 900 && hasLaneWords && tokens.Any(Self.Contains))
                 recentLaneIntent[speaker] = time;
-            bool firstPerson = tokens.Any(Self.Contains);
-            bool quotedOrHypothetical = Regex.IsMatch(
-                text,
-                @"\b(?:wish i|used to play|last game|he said|she said|he's like|she's like|my friend|my teammate)\b",
-                RegexOptions.IgnoreCase
-            );
-            // Role-specific ability interactions are stronger than generic mentions of W or a champion.
-            // Both signatures describe Leona's own damage reduction, not an opponent target call.
-            if (
-                context is not null
-                && firstPerson
-                && !quotedOrHypothetical
-                && !Regex.IsMatch(text, @"^\s*if i\b", RegexOptions.IgnoreCase)
-            )
-            {
-                var leona = context.Roles.FirstOrDefault(p =>
-                    p.Value.AlliedChampion?.Equals("Leona", StringComparison.OrdinalIgnoreCase)
-                    == true
-                );
-                if (
-                    leona.Key is not null
-                    && (
-                        Regex.IsMatch(
-                            text,
-                            @"\b(?:used?|using|overlap|overlapping)\b.*\bw\b.*\baftershock\b|\bw\b.*\boverlap\b.*\baftershock\b",
-                            RegexOptions.IgnoreCase
-                        )
-                        || Regex.IsMatch(
-                            text,
-                            @"\bi have (?:a )?button\b.*\balistar\b.*\b(?:ten|10) seconds\b",
-                            RegexOptions.IgnoreCase
-                        )
-                    )
-                )
-                    Award(
-                        speaker,
-                        new Cue("Leona defensive W ownership", "ability_signature", [leona.Key], 8),
-                        time,
-                        text
-                    );
-            }
             bool coachPhrase = Regex.IsMatch(
                 text,
                 @"\byou guys (?:should|need|have to|got|won|win|lost|lose|are|did)|\bspec(?:tator)? (?:data|announcer)|\byour team\b",
@@ -1105,6 +1059,16 @@ internal static class SpeakerRoleEvidence
                     if (cue.Kind == "lane_opponent" && recentLane)
                         own = true;
                     string before = string.Join(' ', tokens.Take(i));
+                    // Being hit by an effect does not identify its owner or the caller's loadout.
+                    if (cue.Kind is "ability" or "spell" &&
+                        (Regex.IsMatch(before, @"\b(?:by|from)\s*(?:(?:an?|the)\s*)?$") ||
+                         tokens[i].EndsWith("ed", StringComparison.Ordinal) &&
+                         Regex.IsMatch(before, @"\b(?:got|was|were|am|is|being|been)\s*(?:(?:just|also|still)\s*)*$")))
+                        own = false;
+                    if (cue.Kind is "ability" or "spell" or "item" && marker >= 0 &&
+                        Regex.IsMatch(string.Join(' ', tokens.Skip(marker).Take(i - marker)),
+                            @"\b(?:see|saw|seen|watch|watched|watching|hear|heard|dodge|dodged|dodging|avoid|avoided|avoiding)\b"))
+                        own = false;
                     bool hypothetical = Regex.IsMatch(
                         before,
                         @"(?:wish i|if i|i don't play|i do not play|used to play|last game|my (?:adc|jungler|support|mid laner|opponent|enemy|friend|coach|teammate)|he's like|he said|she said)"
@@ -1210,6 +1174,25 @@ internal sealed record RoleEvidence(
 
 public static partial class TranscribeAudio
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> AutomaticRoleGates = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static async Task EnsureAutomaticSpeakerRolesAsync(TranscriptionResult transcript)
+    {
+        string weights = Path.Combine(AppContext.BaseDirectory, "role_word_weights.json");
+        if (string.IsNullOrWhiteSpace(transcript.JsonPath) || !File.Exists(weights)) return;
+        string rolesPath = GetRoleSidecarPath(transcript.JsonPath, "_speaker_roles.json");
+        string context = GetRoleSidecarPath(transcript.JsonPath, "_game_context.json");
+        string? contextPath = File.Exists(context) ? context : null;
+        var gate = AutomaticRoleGates.GetOrAdd(Path.GetFullPath(rolesPath), _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (await NeedsSpeakerRoleRefreshAsync(transcript, rolesPath, contextPath, CancellationToken.None).ConfigureAwait(false))
+                await AssignSpeakerRolesAsync(transcript.JsonPath, weights, contextPath).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
     /// <summary>
     /// Builds a context beside the transcript from the recording's saved game files.
     /// gamePath is the Game_&lt;id&gt; file prefix used by the recorder.
@@ -2080,24 +2063,15 @@ public static partial class TranscribeAudio
             var labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var decisions = roles.AssignmentDecisions ?? [];
             foreach (var pair in roles.Assignments ?? [])
-                if (!string.IsNullOrWhiteSpace(pair.Key))
-                    labels[pair.Key.Trim()] =
-                        pair.Value
-                        + (
-                            !roles.Manual
-                            && decisions.TryGetValue(pair.Key, out var decision)
-                            && decision.Strength == "weak"
-                                ? "?"
-                                : ""
-                        );
-            if (roles.Manual)
+                if (!string.IsNullOrWhiteSpace(pair.Key)) labels[pair.Key.Trim()] = pair.Value.TrimEnd('?');
+            if (roles.Manual || roles.PreserveAssignments)
                 return labels; // Automatic proposals must not undo an explicit manual choice.
             foreach (var pair in decisions.Where(p => !p.Value.Accepted))
-                if (!labels.ContainsKey(pair.Key))
-                    labels[pair.Key] = pair.Value.Role + "?";
+                if (!labels.ContainsKey(pair.Key) && !labels.Values.Contains(pair.Value.Role, StringComparer.OrdinalIgnoreCase))
+                    labels[pair.Key] = pair.Value.Role;
             foreach (var pair in roles.SpeakerCategories ?? [])
                 if (!labels.ContainsKey(pair.Key))
-                    labels[pair.Key] = pair.Value;
+                    labels[pair.Key] = pair.Value == "possible_coach" ? "coach" : pair.Value;
             return labels;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -2127,7 +2101,6 @@ public static partial class TranscribeAudio
             return "Unknown";
         if (roles is not null && roles.TryGetValue(speaker, out string? role))
         {
-            bool tentative = role?.EndsWith('?') == true;
             string? label = role?.Trim().TrimEnd('?').ToLowerInvariant() switch
             {
                 "top" => "Top",
@@ -2136,12 +2109,12 @@ public static partial class TranscribeAudio
                 "adc" or "bot" => "ADC",
                 "support" => "Support",
                 "coach" => "Coach",
-                "possible_coach" => "Coach?",
+                "possible_coach" => "Coach",
                 "unassigned" => "Unassigned",
                 _ => null,
             };
             if (label is not null)
-                return label + (tentative ? "?" : "");
+                return label;
         }
         return
             speaker.StartsWith("speaker_", StringComparison.OrdinalIgnoreCase) && speaker.Length > 8

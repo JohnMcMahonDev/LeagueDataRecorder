@@ -4,6 +4,7 @@ namespace League_Data_Recorder;
 
 public partial class Form1
 {
+    private CheckBox hardwareVideoCheckbox = null!;
     private bool appPreferencesLoaded;
     private bool appPreferencesDirty;
     private bool appPreferencesSaveError;
@@ -47,6 +48,8 @@ public partial class Form1
         enemyTeamTextBox.Text = saved.EnemyTeam ?? "Enemies";
         sessionGameTypeCombo.Text = GameTypes.Normalize(saved.GameType);
         recordVideoCheckbox.Checked = saved.RecordVideo;
+        hardwareVideoCheckbox.Checked = saved.UseHardwareVideoEncoding;
+        SetVideoRenderingInputs(saved.Rendering ?? new());
         recordAudioCheckbox.Checked = saved.RecordAudio;
         saveReplayCheckbox.Checked = saved.SaveReplay;
         saveRawDataCheckbox.Checked = saved.SaveRawData;
@@ -61,9 +64,16 @@ public partial class Form1
         }
         foreach (var text in new[] { folderTextBox, allyTeamTextBox, enemyTeamTextBox }) text.TextChanged += Changed;
         sessionGameTypeCombo.TextChanged += Changed;
-        foreach (var check in new[] { recordVideoCheckbox, recordAudioCheckbox, saveReplayCheckbox, saveRawDataCheckbox })
+        foreach (var check in new[] { recordVideoCheckbox, hardwareVideoCheckbox, recordAudioCheckbox, saveReplayCheckbox, saveRawDataCheckbox })
             check.CheckedChanged += Changed;
         pollingIntervalInput.ValueChanged += Changed; gameExpireTimeInput.ValueChanged += Changed;
+        videoResolutionInput.SelectedIndexChanged += Changed;
+        videoFramerateInput.SelectedIndexChanged += Changed;
+        videoBitrateInput.ValueChanged += Changed;
+        videoFixedFramerateInput.CheckedChanged += Changed;
+        videoLowLatencyInput.CheckedChanged += Changed;
+        videoHardwarePlaybackInput.CheckedChanged += Changed;
+        videoPauseBackgroundInput.CheckedChanged += Changed;
         appPreferencesLoaded = true;
         appPreferencesDirty = true;
         SaveAppPreferences();
@@ -79,6 +89,8 @@ public partial class Form1
             {
                 RecordingsFolder = folderTextBox.Text, AllyTeam = allyTeamTextBox.Text, EnemyTeam = enemyTeamTextBox.Text,
                 GameType = GameTypes.Normalize(sessionGameTypeCombo.Text), RecordVideo = recordVideoCheckbox.Checked,
+                UseHardwareVideoEncoding = hardwareVideoCheckbox.Checked,
+                Rendering = ReadVideoRenderingSettings(),
                 RecordAudio = recordAudioCheckbox.Checked, SaveReplay = saveReplayCheckbox.Checked, SaveRawData = saveRawDataCheckbox.Checked,
                 PollingIntervalMs = pollingIntervalInput.Value, GameExpirySeconds = gameExpireTimeInput.Value,
             });

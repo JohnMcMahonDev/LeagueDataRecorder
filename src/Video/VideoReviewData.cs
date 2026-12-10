@@ -23,13 +23,13 @@ internal sealed record VideoReviewMedia(
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                 if (timing is not null)
                 {
-                    double? videoOrigin = MediaTimelineOrigins.Video(timing);
+                    double? videoOrigin = MediaTimelineOrigins.PlaybackVideo(timing, gamePath, out string recoveredNote);
                     double? audioOrigin = MediaTimelineOrigins.Audio(timing);
                     if (videoOrigin is double v && audioOrigin is double a &&
                         double.IsFinite(v) && double.IsFinite(a))
-                        offset = a - v;
+                    { offset = a - v; note = recoveredNote; }
                     else
-                        note = "Capture timing is unavailable; voice audio starts with the video.";
+                        note = "Capture timing is unavailable; automatic alignment is limited by the missing capture anchors.";
                     if (note.Length == 0 && !string.IsNullOrWhiteSpace(timing.AudioTrimError))
                         note = "Using capture timestamps because the saved audio could not be aligned.";
                     if (note.Length == 0 && !string.IsNullOrWhiteSpace(timing.VideoTimingError))
@@ -70,10 +70,8 @@ internal sealed record VideoFightTimeline(IReadOnlyList<VideoFightCue> Fights, s
 
             var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(timingPath),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            double? videoOrigin = MediaTimelineOrigins.Video(timing);
-            if (timing?.GameStartClockSeconds is not double gameOrigin || videoOrigin is not double origin ||
-                !double.IsFinite(gameOrigin) || !double.IsFinite(origin) || !double.IsFinite(gameOrigin - origin))
-                return new([], "Fight times are unavailable: the video/game capture origins are incomplete.");
+            if (!MediaTimelineOrigins.TryGameToVideoShift(timing, gamePath, out double shift, out string timingNote))
+                return new([], "Fight times are unavailable: " + timingNote);
 
             using var live = JsonDocument.Parse(File.ReadAllText(livePath));
             if (!live.RootElement.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array ||
@@ -82,13 +80,13 @@ internal sealed record VideoFightTimeline(IReadOnlyList<VideoFightCue> Fights, s
 
             // Game events use League's clock. They belong on the VIDEO clock,
             // independently of voice/caption offsets and later WAV alignment.
-            double shift = gameOrigin - origin;
             using var post = ReadPostGame(gamePath);
             int? allyTeam = FindAllyTeam(post?.RootElement ?? default);
             var fights = CommsAnalysis.FindRecordedFights(live.RootElement, post?.RootElement ?? default)
                 .Select((f, i) => BuildCue(f, i + 1, shift, allyTeam)).ToArray();
             return new(fights, fights.Length == 0 ? "No qualifying fights detected in the saved events."
-                : "Estimated from kills and assists, with at least 3 participants per team. Includes 8s before and 6s after. Capture timing is approximate; replay pauses or fast-forward can affect alignment.");
+                : "Estimated from kills and assists, with at least 3 participants per team. Includes 8s before and 6s after. Capture timing is approximate; replay pauses or fast-forward can affect alignment." +
+                    (timingNote.Length == 0 ? "" : " " + timingNote));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -138,23 +136,8 @@ internal sealed record VideoFightTimeline(IReadOnlyList<VideoFightCue> Fights, s
     // evidence, and stay neutral when the flags/local player contradict each other.
     internal static int? FindAllyTeam(JsonElement post)
     {
-        var teams = Items(Get(post, "teams")).ToArray();
-        var marked = teams.Where(t => Get(t, "isPlayerTeam").ValueKind == JsonValueKind.True)
-            .Select(t => TeamId(Get(t, "teamId"))).Where(t => t.HasValue).Select(t => t!.Value).Distinct().ToArray();
-        var localPlayers = teams.Where(t => Items(Get(t, "players")).Any(p => Get(p, "isLocalPlayer").ValueKind == JsonValueKind.True))
-            .Select(t => TeamId(Get(t, "teamId"))).Where(t => t.HasValue).Select(t => t!.Value);
-        var evidence = marked.Concat(localPlayers).ToList();
-        if (TeamId(Get(Get(post, "localPlayer"), "teamId")) is int local) evidence.Add(local);
-        var candidates = evidence.Distinct().ToArray();
-        if (candidates.Length != 1) return null;
-        int own = candidates[0];
-        if (teams.Any(t => TeamId(Get(t, "teamId")) == own && Get(t, "isPlayerTeam").ValueKind == JsonValueKind.False))
-            return null;
-        return own;
+        return RecordingTeamOwnership.FromPost(post);
     }
-
-    private static int? TeamId(JsonElement value) => value.ValueKind == JsonValueKind.Number &&
-        value.TryGetInt32(out int id) && id is 100 or 200 ? id : null;
     private static JsonElement Get(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object &&
         value.TryGetProperty(name, out var result) ? result : default;
     private static IEnumerable<JsonElement> Items(JsonElement value) => value.ValueKind == JsonValueKind.Array

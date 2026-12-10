@@ -4,8 +4,10 @@ namespace League_Data_Recorder;
 internal sealed class SpeakerRoleEditorDialog : Form
 {
     private readonly DataGridView speakers = new DarkTranscriptGrid();
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal IReadOnlyDictionary<string, string> Assignments { get; private set; } =
         new Dictionary<string, string>();
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool UseAutomaticRoles { get; private set; }
 
     internal SpeakerRoleEditorDialog(

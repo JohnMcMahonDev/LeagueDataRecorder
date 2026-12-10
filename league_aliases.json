@@ -168,7 +168,9 @@
     "lifesteal",
     "omnivamp",
     "attack speed",
-    "ability haste"
+    "ability haste",
+    "MIA",
+    "missing"
   ],
   "ignoreForRoleAssignment": [
     "ult",
@@ -842,7 +844,10 @@
       "id": 518,
       "name": "Neeko",
       "key": "Neeko",
-      "aliases": []
+      "aliases": [
+        "neko",
+        "niko"
+      ]
     },
     {
       "id": 76,
@@ -1022,7 +1027,10 @@
       "id": 147,
       "name": "Seraphine",
       "key": "Seraphine",
-      "aliases": []
+      "aliases": [
+        "sera",
+        "seraph"
+      ]
     },
     {
       "id": 875,

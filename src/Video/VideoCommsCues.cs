@@ -12,4 +12,4 @@ internal sealed record VideoCommsWord(double Start, double End, string Text, str
 
 // These use transcript audio coordinates, like captions and transcript seeks.
 internal sealed record VideoObjectiveCue(string Id, double Start, double End, string Label, string Role, string Speaker,
-    string Champion = "", string? Icon = null, string SpeakerId = "");
+    string Champion = "", string? Icon = null, string SpeakerId = "", string Category = "Objective");

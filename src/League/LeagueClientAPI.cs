@@ -603,7 +603,7 @@ public class LeagueClientApi
                 Report($"GET {route} returned HTTP {(int)response.StatusCode} {response.StatusCode}" + MatchErrorSummary(body));
                 return null;
             }
-            Report($"GET {route} returned HTTP {(int)response.StatusCode}.");
+            Report($"GET {route} succeeded (HTTP {(int)response.StatusCode}); checking response data.");
             return body;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }

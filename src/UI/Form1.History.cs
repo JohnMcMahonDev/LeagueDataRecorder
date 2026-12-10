@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using Newtonsoft.Json;
 using Windows.Storage;
@@ -73,6 +72,7 @@ public partial class Form1
         try
         {
             historyScrollView.Items.Clear();
+            recordingPatches.Clear();
             recordingThumbnails.Images.Clear();
 
             if (!Directory.Exists(recordingsFolder))
@@ -106,7 +106,8 @@ public partial class Form1
             }
 
             items = recordings
-                .OrderByDescending(recording => recording.Date)
+                .OrderByDescending(recording => bookmarkedRecordings.Contains(recording.Item.Name))
+                .ThenByDescending(recording => recording.Date)
                 .Select(recording => recording.Item)
                 .ToArray();
             historyScrollView.Items.AddRange(items);
@@ -234,12 +235,15 @@ public partial class Form1
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
         { AppendToLog("Could not read recording team names: " + ex.Message); }
-        var item = new ListViewItem(new[] { dateText, lengthText, teamsText }, -1)
+        string patchLabel = RecordingPatchLabel(gamePath);
+        var item = new ListViewItem(new[] { (bookmarkedRecordings.Contains(gamePath) ? "★ " : "") + dateText, lengthText + " · " + patchLabel, teamsText }, -1)
         {
             Tag = gameFolder,
             Name = gamePath,
-            ToolTipText = $"{dateText} · {lengthText}" + (teamsText.Length > 0 ? " · " + teamsText : ""),
+            ToolTipText = $"{dateText} · {lengthText} · {patchLabel}" + (teamsText.Length > 0 ? " · " + teamsText : "") +
+                (IsRecordingPatchExpired(gamePath) ? " · Previous patch" : ""),
         };
+        ApplyRecordingPatch(item);
         return (item, gameDate);
     }
 
@@ -304,13 +308,16 @@ public partial class Form1
             transcribeButton,
             hasSelection
                 && transcribingGamePath == null
-                && !testingAcceleration
                 && !checkingAcceleration
                 && !deletingRecording
                 && !editingSpeakerRoles
         );
-        openReplayButton.Enabled =
-            hasSelection && !openingReplay && !deletingRecording && !editingSpeakerRoles;
+        string? replayReason = GetSelectedRecording() is { } replayGame ? ReplayUnavailableReason(replayGame.Name) : "Select a game.";
+        openReplayButton.Enabled = hasSelection && replayReason is null && !openingReplay && !deletingRecording && !editingSpeakerRoles;
+        openReplayButton.Text = GetSelectedRecording() is { } patchGame && IsRecordingPatchExpired(patchGame.Name) ? "Replay expired" : "Open replay";
+        openReplayButton.ForeColor = openReplayButton.Enabled ? AppTheme.Text : AppTheme.Muted;
+        openReplayButton.BackColor = openReplayButton.Enabled ? AppTheme.Raised : AppTheme.Inset;
+        historyToolTip.SetToolTip(openReplayButton, replayReason ?? "Open this game's saved League replay.");
         openFolderMenuItem.Enabled = hasSelection && !deletingRecording && !editingSpeakerRoles;
         deleteGameMenuItem.Enabled = hasSelection && CanDeleteRecording();
         moreActionsButton.Enabled = hasSelection && !deletingRecording && !editingSpeakerRoles;
@@ -455,8 +462,7 @@ public partial class Form1
             selected == null
                 ? "Select a recording"
                 : Path.GetFileName(selected.Name).Replace('_', ' ');
-        gameMetadataLabel.Text =
-            selected == null ? "" : $"{selected.Text}  ·  {selected.SubItems[1].Text}";
+        UpdateSelectedPatch();
         UpdateSelectedTeamNames();
 
         // Start the media load first so a fast transcript read belongs to the new game.
@@ -624,6 +630,9 @@ public partial class Form1
             transcript.JsonPath = path;
             await Task.Run(() => TranscribeAudio.PrepareOverlapDisplay(transcript, gamePath))
                 .ConfigureAwait(false);
+            try { await TranscribeAudio.EnsureAutomaticSpeakerRolesAsync(transcript).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+            { Debug.WriteLine("Automatic speaker roles: " + ex.Message); }
             return transcript;
         }
         catch (FileNotFoundException)
@@ -899,7 +908,6 @@ public partial class Form1
         if (
             deletingRecording
             || editingSpeakerRoles
-            || testingAcceleration
             || checkingAcceleration
             || transcribingGamePath != null
             || selected?.Tag is not string
@@ -934,6 +942,9 @@ public partial class Form1
             if (IsDisposed || Disposing) return;
             if (string.Equals(GetSelectedRecording()?.Name, gamePath, StringComparison.OrdinalIgnoreCase))
                 RefreshSelectedDraftIcons();
+            SetTranscriptionStatus($"{match} · Refreshing match timeline…", MutedText);
+            await RetryMatchTimelineForProcessingAsync(gamePath);
+            if (IsDisposed || Disposing) return;
             // Keep reuse/cleanup/role scoring off the UI thread as well as full transcription.
             RecordingTranscriptionResult result = await Task.Run(() =>
                 TranscribeAudio.ProcessRecordingAsync(
@@ -970,7 +981,8 @@ public partial class Form1
                 string rolesAction = result.SpeakerRolesGenerated
                     ? "speaker roles generated"
                     : "existing speaker roles kept";
-                string toneAction = result.Emotion?.Error is not null ? "Comms Tone unavailable (see log / model setup)"
+                string toneAction = !transcriptionOptions.Emotion.Enabled ? "Outlook inference disabled"
+                    : result.Emotion?.Error is not null ? "Comms Tone unavailable (see log / model setup)"
                     : result.Emotion?.Generated == true ? "Comms Tone generated" : "Comms Tone current";
                 if (result.SpeakerRoleError == null)
                     SetTranscriptionStatus(
@@ -1025,6 +1037,8 @@ public partial class Form1
         {
             return;
         }
+
+        if (GetSelectedRecording() is { } replaySelection && ReplayUnavailableReason(replaySelection.Name) is not null) return;
 
         string? gameFolder = Directory.Exists(selectedPath)
             ? selectedPath
@@ -1282,730 +1296,4 @@ public partial class Form1
         }
     }
 
-    private TranscriptionSettings transcriptionSettings = new();
-    private readonly Dictionary<string, NumericUpDown> transcriptionSettingsInputs = new();
-    private Control? transcriptionSettingsEditor;
-    private Label? transcriptionSettingsStatus;
-    private CheckBox vadEnabledInput = null!, customDiarizationInput = null!, retryChunksInput = null!, emotionEnabledInput = null!;
-    private bool loadingTranscriptionSettings;
-
-    private void InitializeTranscriptionSettings()
-    {
-        transcriptionSettings = TranscriptionSettingsPreferences.Load();
-        var settingsTabs = WorkspaceView();
-        var speechPage = WorkspacePage("Speech");
-        var devicePage = WorkspacePage("Devices");
-        settingsTabs.TabPages.AddRange([speechPage, devicePage]);
-
-        devicesPageTab.Controls.Remove(devicesLayout);
-        devicesLayout.Controls.Remove(devicesTitle);
-        devicesLayout.RowStyles[0].Height = 0;
-        devicePage.Controls.Add(devicesLayout);
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty,
-            BackColor = AppTheme.Background,
-        };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.Controls.Add(devicesTitle, 0, 0);
-        root.Controls.Add(SectionNavigation(settingsTabs, (speechPage, "Speech"), (devicePage, "Devices")), 0, 1);
-        root.Controls.Add(settingsTabs, 0, 2);
-        devicesPageTab.Controls.Add(root);
-
-        var scroll = new DarkSurface { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppTheme.Background };
-        var editor = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2, RowCount = 3, Padding = new Padding(2), Margin = Padding.Empty,
-        };
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        for (int i = 0; i < 3; i++) editor.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        transcriptionSettingsEditor = editor;
-        scroll.Controls.Add(editor);
-        speechPage.Controls.Add(scroll);
-
-        TableLayoutPanel Card(string title)
-        {
-            var card = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 2, RowCount = 0, Padding = new Padding(16), Margin = new Padding(0, 0, 10, 10),
-                BackColor = AppTheme.Surface,
-            };
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
-            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
-            Wide(card, new Label
-            {
-                Text = title, Font = new Font(Font.FontFamily, 12, FontStyle.Bold),
-                AutoSize = true, Margin = new Padding(0, 0, 0, 12), ForeColor = AppTheme.Text,
-            });
-            return card;
-        }
-        void Wide(TableLayoutPanel card, Control control)
-        {
-            int row = card.RowCount++;
-            card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            card.Controls.Add(control, 0, row);
-            card.SetColumnSpan(control, 2);
-        }
-        void Number(TableLayoutPanel card, string key, string label, decimal min, decimal max, int decimals = 0)
-        {
-            int row = card.RowCount++;
-            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-            card.Controls.Add(new Label
-            {
-                Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = AppTheme.Text, AutoEllipsis = true, Margin = new Padding(0, 0, 8, 0),
-            }, 0, row);
-            var input = new NumericUpDown
-            {
-                Name = "transcriptionSettings_" + key, AccessibleName = label,
-                Minimum = min, Maximum = max, DecimalPlaces = decimals,
-                Increment = decimals == 0 ? 1 : 0.01m,
-                Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3),
-                BackColor = AppTheme.Inset, ForeColor = AppTheme.Text,
-            };
-            transcriptionSettingsInputs.Add(key, input);
-            card.Controls.Add(input, 1, row);
-        }
-        CheckBox Toggle(TableLayoutPanel card, string label)
-        {
-            var input = new CheckBox
-            {
-                Text = label, AccessibleName = label, AutoSize = true,
-                Margin = new Padding(0, 4, 0, 8), ForeColor = AppTheme.Text,
-            };
-            Wide(card, input);
-            return input;
-        }
-        void Note(TableLayoutPanel card, string text)
-        {
-            var label = new Label
-            {
-                Text = text, AutoSize = true, Dock = DockStyle.Top,
-                Margin = new Padding(0, 5, 0, 10), ForeColor = AppTheme.Muted,
-            };
-            card.SizeChanged += (_, _) => label.MaximumSize = new Size(Math.Max(100, card.ClientSize.Width - 36), 0);
-            Wide(card, label);
-        }
-        var asr = Card("Transcription · Whisper");
-        Number(asr, "BeamSize", "Beam size", 1, 20);
-        Number(asr, "ChunkSeconds", "Chunk duration (seconds)", 1, 120);
-        Number(asr, "OverlapSeconds", "Context on each side (seconds)", 0, 13);
-        vadEnabledInput = Toggle(asr, "Enable speech detection (VAD)");
-        Number(asr, "VadThreshold", "Speech threshold", 0.01m, 0.99m, 2);
-        Number(asr, "VadMinSpeech", "Minimum speech (ms)", 0, 60000);
-        Number(asr, "VadMinSilence", "Minimum silence (ms)", 1, 60000);
-        Number(asr, "VadPadding", "Padding on each side (ms)", 0, 60000);
-        retryChunksInput = Toggle(asr, "Retry repetitive / collapsed chunks");
-        Note(asr, "VAD skips windows with no detected speech. DTW limits each audio window to 28 seconds including context.");
-        editor.Controls.Add(asr, 0, 0);
-
-        var diar = Card("Diarization · NeMo");
-        customDiarizationInput = Toggle(diar, "Use custom segmentation settings");
-        Number(diar, "DiarOnset", "Speech start threshold", 0.01m, 0.99m, 2);
-        Number(diar, "DiarOffset", "Speech end threshold", 0.01m, 0.99m, 2);
-        Number(diar, "DiarMinOn", "Minimum speech (seconds)", 0, 60, 2);
-        Number(diar, "DiarMinOff", "Fill silence gaps below (seconds)", 0, 60, 2);
-        Number(diar, "DiarPadOnset", "Start padding (seconds)", 0, 60, 2);
-        Number(diar, "DiarPadOffset", "End padding (seconds)", 0, 60, 2);
-        Note(diar, "Speaker count: automatic. The current Nemotron-3 model supports up to 8 speakers; a fixed count is unavailable.");
-        Note(diar, "Custom segmentation requires a NeMo build that supports all six controls. Turn it off to use runtime defaults.");
-        editor.Controls.Add(diar, 1, 0);
-
-        var emotion = Card("Emotion analysis · Team Outlook");
-        emotionEnabledInput = Toggle(emotion, "Enable emotion analysis");
-        Number(emotion, "EmotionWindow", "Audio context window (seconds)", 5, 60);
-        Note(emotion, "Default: 20 seconds. Analyzes the combined comms audio across speaker turns and overlap, with a new graph point every 5 seconds. Longer windows provide more context and smooth brief changes.");
-        Note(emotion, "Changes save automatically. Select Transcribe to refresh existing games; changing this window reruns emotion analysis while keeping current transcription and diarization results. Uses the packaged audEERING ONNX model on CPU.");
-        editor.Controls.Add(emotion, 0, 1);
-        editor.SetColumnSpan(emotion, 2);
-
-        transcriptionSettingsStatus = new Label
-        {
-            Text = "Valid changes save automatically and apply to the next transcription.",
-            AutoSize = true, Dock = DockStyle.Top, ForeColor = AppTheme.Muted,
-            Margin = new Padding(0, 0, 10, 16),
-        };
-        editor.SizeChanged += (_, _) => transcriptionSettingsStatus.MaximumSize = new Size(Math.Max(100, editor.Width - 20), 0);
-        editor.Controls.Add(transcriptionSettingsStatus, 0, 2);
-        editor.SetColumnSpan(transcriptionSettingsStatus, 2);
-
-        loadingTranscriptionSettings = true;
-        SetTranscriptionInputs(transcriptionSettings);
-        SetDiarizationInputs(transcriptionSettings.Diarization);
-        emotionEnabledInput.Checked = transcriptionSettings.Emotion.Enabled;
-        SetTranscriptionSettingNumber("EmotionWindow", transcriptionSettings.Emotion.WindowSeconds);
-        loadingTranscriptionSettings = false;
-        foreach (var input in transcriptionSettingsInputs.Values) input.ValueChanged += (_, _) => SaveTranscriptionSettings();
-        foreach (var input in new[] { vadEnabledInput, customDiarizationInput, retryChunksInput, emotionEnabledInput })
-            input.CheckedChanged += (_, _) => SaveTranscriptionSettings();
-        UpdateTranscriptionSettingsInputs();
-    }
-
-    private void SetTranscriptionSettingNumber(string key, double value)
-    {
-        var input = transcriptionSettingsInputs[key];
-        input.Value = Math.Clamp((decimal)value, input.Minimum, input.Maximum);
-    }
-
-    private void SetTranscriptionInputs(TranscriptionSettings settings)
-    {
-        SetTranscriptionSettingNumber("BeamSize", settings.BeamSize);
-        SetTranscriptionSettingNumber("ChunkSeconds", settings.ChunkSeconds);
-        SetTranscriptionSettingNumber("OverlapSeconds", settings.OverlapSeconds);
-        vadEnabledInput.Checked = settings.EnableVad;
-        retryChunksInput.Checked = settings.RetryRepetitiveChunks;
-        SetTranscriptionSettingNumber("VadThreshold", settings.Vad.Threshold);
-        SetTranscriptionSettingNumber("VadMinSpeech", settings.Vad.MinSpeechDurationMs);
-        SetTranscriptionSettingNumber("VadMinSilence", settings.Vad.MinSilenceDurationMs);
-        SetTranscriptionSettingNumber("VadPadding", settings.Vad.SpeechPaddingMs);
-    }
-
-    private void SetDiarizationInputs(DiarizationSegmentationOptions settings)
-    {
-        customDiarizationInput.Checked = settings.Enabled;
-        SetTranscriptionSettingNumber("DiarOnset", settings.Onset);
-        SetTranscriptionSettingNumber("DiarOffset", settings.Offset);
-        SetTranscriptionSettingNumber("DiarMinOn", settings.MinDurationOnSeconds);
-        SetTranscriptionSettingNumber("DiarMinOff", settings.MinDurationOffSeconds);
-        SetTranscriptionSettingNumber("DiarPadOnset", settings.PadOnsetSeconds);
-        SetTranscriptionSettingNumber("DiarPadOffset", settings.PadOffsetSeconds);
-    }
-
-    private TranscriptionSettings ReadTranscriptionSettings()
-    {
-        double Number(string key) => (double)transcriptionSettingsInputs[key].Value;
-        return new()
-        {
-            BeamSize = (int)Number("BeamSize"), ChunkSeconds = (int)Number("ChunkSeconds"),
-            OverlapSeconds = (int)Number("OverlapSeconds"), EnableVad = vadEnabledInput.Checked,
-            Vad = new()
-            {
-                Threshold = Number("VadThreshold"), MinSpeechDurationMs = (int)Number("VadMinSpeech"),
-                MinSilenceDurationMs = (int)Number("VadMinSilence"), SpeechPaddingMs = (int)Number("VadPadding"),
-            },
-            Diarization = new()
-            {
-                Enabled = customDiarizationInput.Checked, Onset = Number("DiarOnset"), Offset = Number("DiarOffset"),
-                MinDurationOnSeconds = Number("DiarMinOn"), MinDurationOffSeconds = Number("DiarMinOff"),
-                PadOnsetSeconds = Number("DiarPadOnset"), PadOffsetSeconds = Number("DiarPadOffset"),
-            },
-            Emotion = transcriptionSettings.Emotion with
-            {
-                Enabled = emotionEnabledInput.Checked, WindowSeconds = (int)Number("EmotionWindow"),
-            },
-            RetryRepetitiveChunks = retryChunksInput.Checked,
-        };
-    }
-
-    private void UpdateTranscriptionSettingsInputs()
-    {
-        foreach (var (key, input) in transcriptionSettingsInputs)
-            input.Enabled = key.StartsWith("Vad", StringComparison.Ordinal) ? vadEnabledInput.Checked
-                : key.StartsWith("Emotion", StringComparison.Ordinal) ? emotionEnabledInput.Checked
-                : !key.StartsWith("Diar", StringComparison.Ordinal) || customDiarizationInput.Checked;
-    }
-
-    private void SaveTranscriptionSettings()
-    {
-        if (loadingTranscriptionSettings || transcriptionSettingsStatus is null) return;
-        UpdateTranscriptionSettingsInputs();
-        try
-        {
-            var settings = ReadTranscriptionSettings();
-            TranscribeAudio.ValidateInferenceOptions(settings.ToOptions());
-            transcriptionSettings = settings;
-            TranscriptionSettingsPreferences.Save(settings);
-            transcriptionSettingsStatus.Text = "Settings saved. Select Transcribe to apply them, including to existing games.";
-            transcriptionSettingsStatus.ForeColor = SuccessText;
-        }
-        catch (ArgumentException ex)
-        {
-            transcriptionSettingsStatus.Text = "Settings are invalid: " + ex.Message;
-            transcriptionSettingsStatus.ForeColor = ErrorText;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            transcriptionSettingsStatus.Text = "Settings apply for this session, but could not be saved: " + ex.Message;
-            transcriptionSettingsStatus.ForeColor = ErrorText;
-        }
-    }
-
-    private TranscriptionCapabilities? accelerationCapabilities;
-    private NemoCapabilities? nemoCapabilities;
-    private TranscriptionExecutionInfo? lastAccelerationExecution,
-        lastNemoExecution,
-        lastWhisperTest,
-        lastNemoTest;
-    private bool checkingAcceleration,
-        testingAcceleration;
-
-    private TranscriptionDeviceMode SelectedDeviceMode =>
-        transcriptionDeviceCombo.SelectedIndex == 1
-            ? TranscriptionDeviceMode.CpuOnly
-            : TranscriptionDeviceMode.Auto;
-    private TranscriptionDeviceMode SelectedNemoMode =>
-        nemoDeviceCombo.SelectedIndex == 1
-            ? TranscriptionDeviceMode.CpuOnly
-            : TranscriptionDeviceMode.Auto;
-
-    private TranscriptionOptions DeviceOptions() =>
-        transcriptionSettings.ToOptions() with { DeviceMode = SelectedDeviceMode, NemoDeviceMode = SelectedNemoMode };
-
-    private void InitializeAccelerationPanel()
-    {
-        InitializeTranscriptionSettings();
-        var preferences = TranscriptionDevicePreferences.Load();
-        transcriptionDeviceCombo.SelectedIndex = preferences.Mode == TranscriptionDeviceMode.CpuOnly ? 1 : 0;
-        nemoDeviceCombo.SelectedIndex = preferences.NemoMode == TranscriptionDeviceMode.CpuOnly ? 1 : 0;
-        TranscriptionAcceleration.ConfigureRuntime(preferences.Mode);
-        async void Changed(object? sender, EventArgs e)
-        {
-            try
-            {
-                new TranscriptionDevicePreferences
-                {
-                    Mode = SelectedDeviceMode,
-                    NemoMode = SelectedNemoMode,
-                }.Save();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                AppendToLog("Device preferences could not be saved: " + ex.Message);
-            }
-            TranscriptionAcceleration.ConfigureRuntime(SelectedDeviceMode);
-            // Tests and jobs remain historical facts, with their requested mode shown.
-            ShowAccelerationForecast();
-            await RefreshAccelerationStatusAsync();
-        }
-        transcriptionDeviceCombo.SelectedIndexChanged += Changed;
-        nemoDeviceCombo.SelectedIndexChanged += Changed;
-        checkGpuButton.Click += async (_, _) => await RefreshAccelerationStatusAsync();
-        gpuSetupButton.Click += (_, _) => ShowGpuSetup();
-    }
-
-    private void UpdateAccelerationActions()
-    {
-        if (transcriptionDeviceCombo is null)
-            return;
-        bool enabled =
-            transcribingGamePath is null && !checkingAcceleration && !testingAcceleration;
-        transcriptionDeviceCombo.Enabled = enabled;
-        nemoDeviceCombo.Enabled = enabled;
-        checkGpuButton.Enabled = enabled;
-        gpuSetupButton.Enabled = enabled;
-        if (transcriptionSettingsEditor is not null) transcriptionSettingsEditor.Enabled = enabled;
-    }
-
-    private async Task RefreshAccelerationStatusAsync()
-    {
-        if (checkingAcceleration || testingAcceleration)
-            return;
-        checkingAcceleration = true;
-        UpdateHistoryActions();
-        accelerationStatusLabel.Text = "Checking availability…";
-        nemoStatusLabel.Text = "Checking availability…";
-        try
-        {
-            var options = DeviceOptions();
-            var whisper = TranscriptionAcceleration.CheckAsync();
-            var nemo = NemoAcceleration.CheckAsync(options, refresh: true);
-            await Task.WhenAll(whisper, nemo);
-            if (IsDisposed || Disposing)
-                return;
-            accelerationCapabilities = await whisper;
-            nemoCapabilities = await nemo;
-            ShowAccelerationForecast();
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !Disposing)
-            {
-                accelerationStatusLabel.Text = "Availability check incomplete";
-                nemoStatusLabel.Text = "Availability check incomplete";
-                accelerationDetailLabel.Text = "Could not check device availability: " + ex.Message;
-            }
-        }
-        finally
-        {
-            checkingAcceleration = false;
-            if (!IsDisposed && !Disposing)
-                UpdateHistoryActions();
-        }
-    }
-
-    private void ShowAccelerationForecast()
-    {
-        if (accelerationCapabilities is not null)
-        {
-            accelerationStatusLabel.Text = TranscriptionAcceleration.Forecast(
-                accelerationCapabilities,
-                SelectedDeviceMode,
-                TranscriptionAcceleration.LoadedRuntime
-            );
-            accelerationStatusLabel.ForeColor =
-                accelerationCapabilities.GpuExpected
-                && SelectedDeviceMode == TranscriptionDeviceMode.Auto
-                    ? SuccessText
-                    : MutedText;
-        }
-        if (nemoCapabilities is not null)
-        {
-            nemoStatusLabel.Text = nemoCapabilities.Forecast(SelectedNemoMode);
-            nemoStatusLabel.ForeColor =
-                !nemoCapabilities.Exists || nemoCapabilities.DiarizationCompiled == false
-                    ? ErrorText
-                : nemoCapabilities.GpuExpected && SelectedNemoMode == TranscriptionDeviceMode.Auto
-                    ? SuccessText
-                : MutedText;
-        }
-    }
-
-    private void ShowAccelerationExecution(TranscriptionExecutionInfo info, bool modelTest = false)
-    {
-        if (IsDisposed || Disposing)
-            return;
-        bool nemo = info.Stage.Equals("NeMo", StringComparison.OrdinalIgnoreCase);
-        bool test = modelTest || info.Source == "model_test";
-        if (test)
-        {
-            info = info with { Source = "model_test" };
-            if (nemo)
-                lastNemoTest = info;
-            else
-                lastWhisperTest = info;
-        }
-        else if (nemo)
-            lastNemoExecution = info;
-        else
-            lastAccelerationExecution = info;
-        var label = test
-            ? nemo
-                ? nemoTestLabel
-                : whisperTestLabel
-            : nemo
-                ? nemoJobLabel
-                : whisperJobLabel;
-        bool gpu = info.Confirmed && info.Device is "cuda" or "gpu";
-        string outcome =
-            gpu ? "GPU confirmed · " + info.Backend
-            : info.Confirmed && info.Device == "cpu" ? "CPU confirmed"
-            : info.Device == "not_run" ? "Existing speaker timings reused"
-            : "Backend not reported · view diagnostics";
-        bool restart =
-            !nemo
-            && test
-            && gpu
-            && TranscriptionAcceleration.LoadedRuntime
-                is Whisper.net.LibraryLoader.RuntimeLibrary.Cpu
-                    or Whisper.net.LibraryLoader.RuntimeLibrary.CpuNoAvx;
-        if (restart)
-            outcome += " · restart app to enable";
-        label.Text =
-            outcome
-            + "  ·  "
-            + info.RequestedMode
-            + "  ·  "
-            + info.ObservedUtc.ToLocalTime().ToString("t");
-        label.ForeColor = gpu ? SuccessText : MutedText;
-        historyToolTip.SetToolTip(label, info.Detail);
-        accelerationDetailLabel.Text = restart
-            ? "Whisper's isolated GPU test passed. Restart the app with Auto selected to replace its already-loaded CPU runtime."
-            : (test ? "Model test · " : "Transcription · ") + info.Stage + " · " + info.Detail;
-        accelerationDetailLabel.ForeColor = MutedText;
-        ShowAccelerationForecast();
-    }
-
-    private TranscriptionOptions CreateUiTranscriptionOptions(string gamePath)
-    {
-        // Validate visible values too: an invalid intermediate edit must never run older settings.
-        var settings = ReadTranscriptionSettings();
-        TranscribeAudio.ValidateInferenceOptions(settings.ToOptions());
-        transcriptionSettings = settings;
-        whisperJobLabel.Text = "Checking whether this job needs inference…";
-        nemoJobLabel.Text = "Checking whether this job needs inference…";
-        return DeviceOptions() with
-        {
-            ExecutionProgress = new Progress<TranscriptionExecutionInfo>(info =>
-            {
-                if (transcribingGamePath == gamePath && !IsDisposed && !Disposing)
-                    ShowAccelerationExecution(info);
-            }),
-        };
-    }
-
-    private void ShowReusedTranscriptionDevices()
-    {
-        whisperJobLabel.Text = "Saved transcript reused · Whisper skipped";
-        nemoJobLabel.Text = "Saved speaker timings reused · NeMo skipped";
-        whisperJobLabel.ForeColor = nemoJobLabel.ForeColor = MutedText;
-    }
-
-    private void ShowGpuSetup()
-    {
-        using var dialog = new Form
-        {
-            Text = "Whisper and NeMo device setup",
-            StartPosition = FormStartPosition.CenterParent,
-            Size = new Size(870, 740),
-            MinimumSize = new Size(680, 540),
-            BackColor = AppTheme.Background,
-            ForeColor = AppTheme.Text,
-            Font = new Font("Segoe UI", 9),
-            ShowInTaskbar = false,
-        };
-        dialog.HandleCreated += (_, _) => AppTheme.ApplyNative(dialog);
-        using var cancellation = new CancellationTokenSource();
-        dialog.FormClosing += (_, _) => cancellation.Cancel();
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(16),
-            ColumnCount = 1,
-            RowCount = 3,
-        };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 126));
-        var title = new Label
-        {
-            Dock = DockStyle.Fill,
-            Text =
-                "Whisper and NeMo need independent GPU-capable runtimes. Tests use separate processes and temporary files.",
-            Font = new Font("Segoe UI", 11, FontStyle.Bold),
-            ForeColor = Color.White,
-        };
-        var details = new TextBox
-        {
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical,
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.Surface,
-            ForeColor = AppTheme.Text,
-            Text = BuildAccelerationGuide(),
-        };
-        var buttons = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            WrapContents = true,
-            Padding = new Padding(0, 8, 0, 0),
-        };
-        Button Add(string text, Action action)
-        {
-            var b = new DarkButton
-            {
-                Text = text,
-                AutoSize = true,
-                Height = 30,
-                BackColor = AppTheme.Raised,
-                ForeColor = AppTheme.Text,
-                FlatStyle = FlatStyle.Flat,
-                Margin = new Padding(0, 0, 8, 6),
-            };
-            b.Click += (_, _) => action();
-            buttons.Controls.Add(b);
-            return b;
-        }
-        var whisper = Add("Test Whisper", () => { });
-        var nemo = Add("Test NeMo", () => { });
-        var both = Add("Test both", () => { });
-        foreach (var b in new[] { whisper, nemo, both })
-            b.Enabled =
-                transcribingGamePath is null && !testingAcceleration && !checkingAcceleration;
-        async Task Test(bool runWhisper, bool runNemo)
-        {
-            if (testingAcceleration || transcribingGamePath is not null || checkingAcceleration)
-                return;
-            testingAcceleration = true;
-            UpdateHistoryActions();
-            foreach (var b in new[] { whisper, nemo, both })
-                b.Enabled = false;
-            var errors = new StringBuilder();
-            var options = DeviceOptions();
-            async Task One(string name, Func<Task<TranscriptionExecutionInfo>> execute)
-            {
-                if (cancellation.IsCancellationRequested)
-                    return;
-                details.Text =
-                    "Testing "
-                    + name
-                    + ". Model initialization can use memory and take a moment.\r\n\r\n"
-                    + BuildAccelerationGuide();
-                try
-                {
-                    var result = await execute();
-                    if (!dialog.IsDisposed && !dialog.Disposing)
-                        ShowAccelerationExecution(result, true);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    errors.AppendLine(name + " test failed: " + ex.Message);
-                    if (!IsDisposed && !Disposing && !dialog.IsDisposed)
-                    {
-                        var label = name == "NeMo" ? nemoTestLabel : whisperTestLabel;
-                        label.Text = "Test failed · " + ex.Message;
-                        label.ForeColor = ErrorText;
-                    }
-                }
-            }
-            if (runWhisper)
-                await One(
-                    "Whisper",
-                    () => TranscriptionAcceleration.TestModelAsync(options, cancellation.Token)
-                );
-            if (runNemo)
-                await One(
-                    "NeMo",
-                    () => NemoAcceleration.TestModelAsync(options, cancellation.Token)
-                );
-            testingAcceleration = false;
-            if (!IsDisposed && !Disposing)
-                UpdateHistoryActions();
-            if (!dialog.IsDisposed && !dialog.Disposing)
-            {
-                details.Text = errors + Environment.NewLine + BuildAccelerationGuide();
-                foreach (var b in new[] { whisper, nemo, both })
-                    b.Enabled = transcribingGamePath is null && !checkingAcceleration;
-            }
-        }
-        whisper.Click += async (_, _) => await Test(true, false);
-        nemo.Click += async (_, _) => await Test(false, true);
-        both.Click += async (_, _) => await Test(true, true);
-        Add(
-            "NVIDIA driver",
-            () => OpenAccelerationLink("https://www.nvidia.com/Download/index.aspx")
-        );
-        Add(
-            "CUDA setup",
-            () => OpenAccelerationLink("https://developer.nvidia.com/cuda-toolkit-archive")
-        );
-        Add(
-            "NeMo runtimes",
-            () => OpenAccelerationLink("https://github.com/NVIDIA/NeMo-Speech.cpp/releases")
-        );
-        Add(
-            "NeMo build guide",
-            () =>
-                OpenAccelerationLink(
-                    "https://github.com/NVIDIA/NeMo-Speech.cpp/blob/main/docs/build.md"
-                )
-        );
-        Add(
-            "Whisper requirements",
-            () =>
-                OpenAccelerationLink(
-                    "https://github.com/sandrohanea/whisper.net#whispernetruntimecuda12"
-                )
-        );
-        Add(
-            "Copy report",
-            () =>
-            {
-                try
-                {
-                    Clipboard.SetText(details.Text);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(dialog, ex.Message, "Could not copy report");
-                }
-            }
-        );
-        Add("Close", () => dialog.Close());
-        layout.Controls.Add(title, 0, 0);
-        layout.Controls.Add(details, 0, 1);
-        layout.Controls.Add(buttons, 0, 2);
-        dialog.Controls.Add(layout);
-        AppTheme.Apply(dialog);
-        dialog.ShowDialog(this);
-    }
-
-    private void OpenAccelerationLink(string url)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "Could not open setup link");
-        }
-    }
-
-    private string BuildAccelerationGuide()
-    {
-        var s = new StringBuilder();
-        s.AppendLine("WHISPER CHECK");
-        s.AppendLine(accelerationCapabilities?.Describe() ?? "Check has not completed.");
-        s.AppendLine(
-            "Whisper preference: "
-                + SelectedDeviceMode
-                + "; loaded runtime: "
-                + (TranscriptionAcceleration.LoadedRuntime?.ToString() ?? "not loaded")
-        );
-        s.AppendLine();
-        s.AppendLine("NEMO CHECK");
-        s.AppendLine(nemoCapabilities?.Describe() ?? "Check has not completed.");
-        s.AppendLine("NeMo preference: " + SelectedNemoMode);
-        s.AppendLine();
-        s.AppendLine("WHISPER SETUP");
-        s.AppendLine(
-            "Select Auto. Install/update your NVIDIA driver and the matching CUDA Toolkit (12.4.1+ in the CUDA 12 family, or 13.0.1+ in CUDA 13). CUDA runtime and cuBLAS DLLs must be visible to the app, normally through Toolkit bin on PATH. Restore matching Whisper.net 1.9.1 CPU/CUDA/CUDA12 Windows packages and ship the entire x64 publish folder. Restart the app and Visual Studio after PATH changes. If CPU was already loaded, restart with Auto selected. Test Whisper initializes the model and decodes a two-second silent sample in a separate process to verify the inference backend."
-        );
-        s.AppendLine();
-        s.AppendLine("NEMO SETUP");
-        s.AppendLine(
-            "Installing CUDA or enabling Whisper does not turn a CPU-only NeMo EXE into a GPU build. Use NeMo runtimes to obtain the Windows x86_64 CUDA archive, or follow the official NeMo build guide for a Windows CUDA build. Close the app before replacing runtime/nemo, preserve the complete bin/lib/DLL layout, then rebuild/publish. A build must include diarization and a CUDA backend. Run bin/nemo-speech.exe doctor --json to verify its features and visible devices. NeMo may require a different CUDA family from Whisper: follow the selected archive's requirements. Hardware readiness is checked on the target PC."
-        );
-        s.AppendLine(
-            "Choose NeMo Auto to prefer an available GPU; CPU only explicitly requests CPU when the executable supports it. The app reads diarize --help and uses --device or legacy --gpu only when advertised. An older executable without doctor can still run, but unsupported controls or missing backend logs are reported as unverified. Upgrade the runtime for full checks."
-        );
-        s.AppendLine(
-            "Test NeMo loads the existing diarization model and processes two seconds of temporary silence. Empty speech output is valid; the backend initialization is the test. It does not replace recordings/transcripts/RTTM. Auto can retry a failed GPU attempt on CPU; the final backend and initial error remain in the report."
-        );
-        s.AppendLine();
-        s.AppendLine("SHARED NOTES");
-        s.AppendLine(
-            "This CUDA setup needs a supported NVIDIA GPU. If you have only AMD/Intel hardware, Whisper's configured CUDA path cannot accelerate it; NeMo doctor may report another compiled backend such as Vulkan. CPU work for audio, VAD, DTW and cleanup remains normal. Free GPU memory can affect model loading. Refresh availability checks readiness only; use Test both for actual model backend selection. Test both runs sequentially to avoid loading two models into GPU memory at once. Closing this dialog stops an active test."
-        );
-        s.AppendLine(
-            "Whisper and NeMo preferences are independent. NeMo is a new process per run and does not inherit Whisper's one-time runtime lock. A saved transcript or reused RTTM does not run the corresponding model; those cases are labelled reused."
-        );
-        foreach (
-            var execution in new[]
-            {
-                lastWhisperTest,
-                lastNemoTest,
-                lastAccelerationExecution,
-                lastNemoExecution,
-            }
-        )
-            if (execution is not null)
-            {
-                s.AppendLine();
-                s.AppendLine(
-                    execution.Stage.ToUpperInvariant()
-                        + " "
-                        + execution.Source.ToUpperInvariant()
-                        + " "
-                        + execution.ObservedUtc.ToLocalTime().ToString("g")
-                );
-                s.AppendLine(
-                    $"Device={execution.Device}; backend={execution.Backend}; confirmed={execution.Confirmed}; {execution.Runtime}"
-                );
-                s.AppendLine(execution.Detail);
-                foreach (var line in execution.Diagnostics)
-                    s.AppendLine(line);
-            }
-        return s.ToString();
-    }
-
-    
 }

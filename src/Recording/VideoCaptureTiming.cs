@@ -111,12 +111,8 @@ internal sealed record Mp4VideoTimeline(
                 }
             }
 
-            // Composition offsets can place the first frame AFTER mediaStart.
-            // That is a valid presentation lead-in (e.g. an H.264 B-frame reorder
-            // delay), not evidence that the first captured frame was removed.
-            // Anchor to its actual presentation end, including that lead-in.
-            // Still reject an edit that removes frame 1, or a layout where an
-            // earlier picture has replaced it as the first displayed sample.
+            // Composition offsets may delay the first frame. Preserve that lead-in,
+            // but reject edits that remove or replace the first captured frame.
             if (firstPresentation == long.MaxValue || capturedFirstEnd <= mediaStart ||
                 firstPresentation != capturedFirstPresentation)
                 throw new InvalidDataException("The first captured video sample is not the first visible MP4 sample.");

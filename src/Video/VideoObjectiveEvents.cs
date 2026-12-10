@@ -18,13 +18,14 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
             if (!File.Exists(livePath)) return new([], "Objective captures need saved live game events.");
             if (!File.Exists(timingPath)) return new([], "Objective capture positions need saved capture timing.");
             using var live = JsonDocument.Parse(File.ReadAllText(livePath));
-            using var clock = JsonDocument.Parse(File.ReadAllText(timingPath));
-            double? gameOrigin = Number(clock.RootElement, "GameStartClockSeconds");
-            double? videoOrigin = Get(clock.RootElement, "VideoTrimmed").ValueKind == JsonValueKind.True ? gameOrigin : Number(clock.RootElement, "VideoFileStartClockSeconds");
-            if (gameOrigin is not double game || videoOrigin is not double video || !double.IsFinite(game - video))
-                return new([], "Objective capture positions are unavailable: game/video origins are incomplete.");
+            var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(timingPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (!MediaTimelineOrigins.TryGameToVideoShift(timing, gamePath, out double shift, out string timingNote))
+                return new([], "Objective capture positions are unavailable: " + timingNote);
             using var post = OptionalPost(gamePath);
-            return Build(live.RootElement, post?.RootElement ?? default, game - video);
+            var result = Build(live.RootElement, post?.RootElement ?? default, shift);
+            return timingNote.Length == 0 || result.Events.Count == 0 ? result
+                : result with { Status = result.Status + " " + timingNote };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
         { return new([], "Objective capture events could not be read; playback is still available."); }

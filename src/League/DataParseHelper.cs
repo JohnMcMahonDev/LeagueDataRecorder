@@ -8,7 +8,6 @@ namespace League_Data_Recorder
     {
         public static string ParseGameData(GameData gameData)
         {
-            // Final JSON structure.
             JObject result = new JObject
             {
                 ["gameInfo"] = new JObject(),
@@ -23,9 +22,7 @@ namespace League_Data_Recorder
             JArray events = (JArray)result["events"]!;
             JArray activePlayerGold = (JArray)result["activePlayerGold"]!;
 
-            // Track players and their previous states.
             Dictionary<string, JObject> playerObjects = new();
-            Dictionary<string, JObject> previousStates = new();
 
             // Prevent duplicate events across frames.
             HashSet<int> recordedEventIds = new();
@@ -43,10 +40,8 @@ namespace League_Data_Recorder
                     }
                 return null;
             }
-            // Track local player's gold.
             double? previousGold = null;
 
-            // Helper: Clone a value from a JSON object.
             static JToken? Get(JToken? source, string path)
             {
                 return source?.SelectToken(path)?.DeepClone();
@@ -69,9 +64,7 @@ namespace League_Data_Recorder
                 JToken? currentGameData = root["gameData"];
                 double time = currentGameData?["gameTime"]?.Value<double>() ?? 0;
 
-                // -------------------------
-                // GAME INFORMATION
-                // -------------------------
+                // Game information.
 
                 if (gameInfo.Count == 0)
                 {
@@ -83,9 +76,7 @@ namespace League_Data_Recorder
 
                 gameInfo["duration"] = time;
 
-                // -------------------------
-                // PLAYERS
-                // -------------------------
+                // Players.
 
                 if (root["allPlayers"] is JArray allPlayers)
                 {
@@ -147,9 +138,7 @@ namespace League_Data_Recorder
                             ["isDead"] = Get(player, "isDead")
                         };
 
-                        // -------------------------
-                        // ITEMS
-                        // -------------------------
+                        // Items.
 
                         JArray items = new JArray();
 
@@ -169,21 +158,13 @@ namespace League_Data_Recorder
                         }
                         state["items"] = items;
 
-                        // Add time only after comparing states,
-                        // otherwise every frame would count as changed.
-                        JObject snapshot = (JObject)state.DeepClone();
-                        snapshot["time"] = time;
-
-                        ((JArray)playerData["timeline"]!).Add(snapshot);
-
-                        previousStates[playerKey] =
-                            (JObject)state.DeepClone();
+                        // Preserve each sample for game-time statistics and lane comparisons.
+                        state["time"] = time;
+                        ((JArray)playerData["timeline"]!).Add(state);
                     }
                 }
 
-                // -------------------------
-                // GAME EVENTS
-                // -------------------------
+                // Game events.
 
                 if (root["events"]?["Events"] is JArray gameEvents)
                 {
@@ -212,9 +193,7 @@ namespace League_Data_Recorder
                         teamGold.Add(new JObject { ["time"] = time, ["blueGold"] = blue.Sum(p => TotalGold(p)!.Value),
                             ["redGold"] = red.Sum(p => TotalGold(p)!.Value) });
                 }
-                // -------------------------
-                // ACTIVE PLAYER GOLD
-                // -------------------------
+                // Active player gold.
 
                 JToken? goldToken = root["activePlayer"]?["currentGold"];
 
@@ -256,15 +235,15 @@ namespace League_Data_Recorder
                 ["teams"] = new JArray()
             };
 
-            // --------------------------------
-            // GAME INFORMATION
-            // --------------------------------
+            // Game information.
 
             JObject gameInfo = (JObject)result["gameInfo"]!;
 
             string[] gameFields =
             {
                 "gameId",
+                "gameVersion",
+                "mapId",
                 "gameLength",
                 "gameMode",
                 "gameType",
@@ -283,18 +262,14 @@ namespace League_Data_Recorder
                     gameInfo[field] = root[field]!.DeepClone();
             }
 
-            // --------------------------------
-            // LOCAL PLAYER
-            // --------------------------------
+            // Local player.
 
             if (root["localPlayer"] is JObject localPlayer)
             {
                 result["localPlayer"] = ParsePostGamePlayer(localPlayer);
             }
 
-            // --------------------------------
-            // TEAMS
-            // --------------------------------
+            // Teams.
 
             JArray teams = (JArray)result["teams"]!;
 
@@ -331,9 +306,7 @@ namespace League_Data_Recorder
                     if (!string.IsNullOrWhiteSpace(configuredName))
                         parsedTeam["name"] = configuredName.Trim();
 
-                    // --------------------------------
-                    // PLAYERS
-                    // --------------------------------
+                    // Players.
 
                     JArray players = new JArray();
 
@@ -375,6 +348,9 @@ namespace League_Data_Recorder
                 "teamId",
                 "detectedTeamPosition",
                 "selectedPosition",
+                "teamPosition",
+                "individualPosition",
+                "position",
 
                 // Summoner spells
                 "spell1Id",

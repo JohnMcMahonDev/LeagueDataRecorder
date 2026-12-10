@@ -11,22 +11,30 @@ internal static class MatchTimelineStore
     internal static string TimelinePath(string gamePath) => gamePath + "_MatchTimeline.json";
     internal static string DetailsPath(string gamePath) => gamePath + "_MatchDetails.json";
 
-    internal static async Task<bool> EnsureAsync(LeagueClientApi client, string gamePath, long gameId,
-        Action<string>? log = null, CancellationToken token = default)
+    internal static Task<bool> EnsureAsync(LeagueClientApi client, string gamePath, long gameId,
+        Action<string>? log = null, CancellationToken token = default, bool forceRefresh = false) =>
+        EnsureAsync(gamePath, gameId, ct => client.GetMatchTimelineAsync(gameId, ct, log),
+            ct => client.GetMatchDetailsAsync(gameId, ct, log), log, token, forceRefresh);
+
+    internal static async Task<bool> EnsureAsync(string gamePath, long gameId,
+        Func<CancellationToken, Task<string?>> getTimeline, Func<CancellationToken, Task<string?>> getDetails,
+        Action<string>? log = null, CancellationToken token = default, bool forceRefresh = false)
     {
         if (gameId <= 0) return false;
-        var gate = Gates.GetOrAdd(Path.GetFullPath(gamePath), _ => new SemaphoreSlim(1, 1));
+        gamePath = Path.GetFullPath(gamePath);
+        var gate = Gates.GetOrAdd(gamePath, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             bool hasTimeline = ValidFile(TimelinePath(gamePath), gameId, timeline: true);
             bool hasDetails = ValidFile(DetailsPath(gamePath), gameId, timeline: false);
-            if (hasTimeline && hasDetails) return true;
-            if (Attempts.TryGetValue(gamePath, out var last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(30))
+            if (hasTimeline && hasDetails && !forceRefresh) return true;
+            if (!forceRefresh && Attempts.TryGetValue(gamePath, out var last) && DateTime.UtcNow - last < TimeSpan.FromSeconds(30))
             { log?.Invoke("Gold history: retry cooldown; select this game again after 30 seconds."); return hasTimeline; }
             Attempts[gamePath] = DateTime.UtcNow;
-            var timelineTask = hasTimeline ? Task.FromResult<string?>(null) : client.GetMatchTimelineAsync(gameId, token, log);
-            var detailsTask = hasDetails ? Task.FromResult<string?>(null) : client.GetMatchDetailsAsync(gameId, token, log);
+            if (forceRefresh) log?.Invoke("Refreshing match-history timeline and details for game " + gameId + ".");
+            var timelineTask = hasTimeline && !forceRefresh ? Task.FromResult<string?>(null) : getTimeline(token);
+            var detailsTask = hasDetails && !forceRefresh ? Task.FromResult<string?>(null) : getDetails(token);
             await Task.WhenAll(timelineTask, detailsTask).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             string? timeline = await timelineTask, details = await detailsTask;

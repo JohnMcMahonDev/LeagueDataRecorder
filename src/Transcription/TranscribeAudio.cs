@@ -406,7 +406,7 @@ public static partial class TranscribeAudio
                 .ConfigureAwait(false);
             log?.Invoke("Speaker roles saved.");
             var emotionReport = CommsEmotion.TryRead(CommsEmotion.ReportPath(transcript.JsonPath));
-            if (CommsEmotion.Valid(emotionReport))
+            if (options.Emotion.Enabled && CommsEmotion.Valid(emotionReport))
                 await CommsOutlook.SaveForTranscriptAsync(gamePath, transcript, emotionReport!, cancellationToken).ConfigureAwait(false);
             return new RecordingTranscriptionResult(transcript, generated, rolesPath, true, null, emotion);
         }
@@ -1185,8 +1185,8 @@ public static partial class TranscribeAudio
                             .WithLanguage(options.Language)
                             .WithThreads(threads)
                             .WithNoContext()
-                            .WithPrompt(LeaguePrompt)
-                            .WithCarryInitialPrompt(false)
+                            .WithPrompt(prompt)
+                            .WithCarryInitialPrompt(true)
                             .WithTemperature(0)
                             .WithTemperatureInc(0)
                             .WithTokenTimestamps()
@@ -1795,6 +1795,7 @@ public sealed record DiarizationSegmentationOptions
 /// <summary>Only user-editable inference preferences; no output paths or runtime callbacks.</summary>
 public sealed record TranscriptionSettings
 {
+    public bool CallDetectionEnabled { get; init; } = true;
     public int BeamSize { get; init; } = 5;
     public int ChunkSeconds { get; init; } = 30;
     public int OverlapSeconds { get; init; } = 3;
@@ -1848,6 +1849,7 @@ public static partial class TranscribeAudio
 
     internal static string TranscriptionSettingsSignature(TranscriptionOptions options) => SettingsHash(new
     {
+        DecodingPolicyVersion = 2,
         Alignment = TranscriptAlignment.Signature(options),
         ModelStamp = TranscriptAlignment.ModelStamp(options),
         options.EnableVad, options.Vad, options.RetryRepetitiveChunks,

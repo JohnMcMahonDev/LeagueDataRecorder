@@ -101,6 +101,7 @@ public sealed record TranscriptPostProcessingOptions
 
     // Sequence decoding resolves overlapping/boundary labels using neighbouring words.
     public bool RepairUtteranceContinuity { get; init; } = true;
+    public bool RepairInterruptedSentenceEndings { get; init; } = true;
     public double SpeakerSwitchPenalty { get; init; } = 1.4;
     // Timing estimates are explicitly marked; they never replace RawWords/AlignedWords.
     public bool RepairCollapsedTimings { get; init; } = true;
@@ -139,7 +140,7 @@ public readonly record struct TranscriptSpeakerTurn(double Start, double End, st
 public sealed class TranscriptPostProcessingReport
 {
     [JsonPropertyName("version")]
-    public int Version { get; init; } = 9;
+    public int Version { get; init; } = 11;
 
     [JsonPropertyName("collapsed_timing_words_repaired")]
     public int CollapsedTimingWordsRepaired { get; set; }
@@ -371,7 +372,9 @@ public static partial class TranscriptPostProcessor
         vocabulary ??= TranscriptVocabulary.Default();
         vocabulary = vocabulary.ForTranscript(words);
         if (options.CorrectLeagueTerms)
+        {
             CorrectTerms(words, vocabulary, options, report, cancellationToken);
+        }
         report.UnknownWordsAfterRepair = words.Count(w => Unknown(w.Speaker) && !IsReadabilityMarker(w));
         report.EstimatedTimingWords = words.Count(w =>
             w.TimingSource is "segment_estimate" or "term_estimate" or "dtw_fallback_estimate" or "continuity_estimate"
@@ -616,11 +619,7 @@ public static partial class TranscriptPostProcessor
                     continue;
                 double span = run.Max(w => w.End) - run.Min(w => w.Start);
                 double zeroFraction = (double)run.Count(w => w.End - w.Start <= 0.005) / run.Count;
-                // A long repetition alone is not enough: real team-fight calls repeat frequently.
-                // Estimated fallback times cannot prove an implausible speaking rate.
-                // Artificial fallback times cannot prove that real spoken repetition is a loop.
-                // Zero-length source spans stay invalid after fallback splitting. Estimated
-                // positive durations prove nothing, but identical zero times are still evidence.
+                // Reject repetition only with supporting source timing; repeated fight calls are valid.
                 bool collapsed = zeroFraction >= 0.6;
                 bool impossibleRate =
                     span > 0
@@ -753,6 +752,8 @@ public static partial class TranscriptPostProcessor
             RepairUtteranceContinuity(words, timeline, options, report, cancellationToken);
         if (options.RepairUtteranceContinuity)
             RepairStableSpeakerSpans(words, timeline, report, cancellationToken);
+        if (options.RepairInterruptedSentenceEndings)
+            RepairInterruptedSentenceEndings(words, timeline, report, cancellationToken);
 
         // Infer from a frozen set of labels so a guess cannot become evidence for the next guess.
         var labels = words.Select(w => w.Speaker).ToArray();
@@ -1088,7 +1089,8 @@ public static partial class TranscriptPostProcessor
             ? new Dictionary<string, string[]>(StringComparer.Ordinal)
             : LeagueAliasPostProcessing.AliasOwners(vocabulary.Match);
         var aliases = vocabulary
-            .Rules.Where(r => r.Enabled && (!r.FromAliasCatalog || options.NormalizeLeagueAliases))
+            .Rules.Concat(LeagueEntitySpelling.BuildRules(words, vocabulary))
+            .Where(r => r.Enabled && (!r.FromAliasCatalog || options.NormalizeLeagueAliases))
             .SelectMany(rule =>
                 rule.Aliases.Select(alias => (Rule: rule, Alias: alias, Contextual: false))
                     .Concat(
@@ -1175,7 +1177,7 @@ public static partial class TranscriptPostProcessor
                 }
                 if (!match)
                     continue;
-                if (!GuardContextualTypo(words, i, alias.Alias, alias.Rule.Canonical, vocabulary))
+                if (!GuardContextualTypo(words, i, n, alias.Alias, alias.Rule.Canonical, vocabulary))
                     continue;
                 if (alias.Targets.Length > 1)
                 {
@@ -1215,8 +1217,7 @@ public static partial class TranscriptPostProcessor
                 );
                 bool cue =
                     !alias.Contextual
-                    || vocabulary.HasGameCue(words, i, n)
-                    || Key(alias.Alias) is "grump" or "tier";
+                    || vocabulary.HasGameCue(words, i, n);
                 if ((!known && alias.Rule.RequireEvidence) || !cue)
                 {
                     report.Review.Add(
@@ -1236,6 +1237,8 @@ public static partial class TranscriptPostProcessor
                 string last = old[^1].Word.Trim();
                 string leading = Regex.Match(first, @"^[^\p{L}\p{Nd}]*").Value;
                 string trailing = Regex.Match(last, @"[^\p{L}\p{Nd}]*$").Value;
+                // A dangling ASR apostrophe is not part of the canonical name.
+                if (trailing.StartsWith('\'')) trailing = trailing[1..];
                 string[] parts = replacement.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 List<WordResult> updated;
                 if (parts.Length == n)
@@ -1249,7 +1252,7 @@ public static partial class TranscriptPostProcessor
                             " "
                             + Regex.Match(token, @"^[^\p{L}\p{Nd}]*").Value
                             + parts[j]
-                            + Regex.Match(token, @"[^\p{L}\p{Nd}]*$").Value;
+                            + (j == n - 1 ? trailing : Regex.Match(token, @"[^\p{L}\p{Nd}]*$").Value);
                     }
                 }
                 else
@@ -1276,13 +1279,13 @@ public static partial class TranscriptPostProcessor
                         old.Max(w => w.End),
                         Join(old),
                         Join(updated),
-                        alias.Rule.FromAliasCatalog
+                        alias.Rule.CorrectionReason ?? (alias.Rule.FromAliasCatalog
                                 ? "Unique match alias from league_aliases.json ("
                                     + alias.Rule.CatalogKind
                                     + ")."
                             : alias.Contextual
                                 ? "Explicit alias with a nearby game cue and known champion/item."
-                            : "Explicit vocabulary alias."
+                            : "Explicit vocabulary alias.")
                     )
                 );
                 words.RemoveRange(i, n);
@@ -1359,12 +1362,15 @@ public static partial class TranscriptPostProcessor
             if (!options.SuggestSimilarTerms || words[i].Probability is not double p || p >= 0.65)
                 continue;
             string key = Key(words[i].Word);
-            if (key.Length < 5 || vocabulary.ActiveTerms.Contains(key))
+            if (key.Length < 4 || vocabulary.ActiveTerms.Contains(key))
                 continue;
-            var candidates = vocabulary
-                .SuggestionTerms.Where(t =>
-                    Key(t).Length >= 5 && !t.Contains(' ') && OneEditApart(key, Key(t))
+            var suggestionTerms = vocabulary.Match is { } match
+                ? match.Champions.Concat(match.Abilities).Concat(match.Items).Select(e => e.Name)
+                : vocabulary.SuggestionTerms;
+            var candidates = suggestionTerms.Where(t =>
+                    Key(t).Length >= 4 && OneEditApart(key, Key(t))
                 )
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(3)
                 .ToArray();
             if (candidates.Length > 0)
@@ -1584,6 +1590,7 @@ public sealed class TranscriptCorrectionRule
     public bool Enabled { get; init; } = true;
     internal bool FromAliasCatalog { get; init; }
     internal string? CatalogKind { get; init; }
+    internal string? CorrectionReason { get; init; }
 }
 
 public sealed class TranscriptVocabulary
@@ -1608,6 +1615,9 @@ public sealed class TranscriptVocabulary
         "bot",
         "mid",
         "jungle",
+        "pathing",
+        "clearing",
+        "camp",
         "flash",
         "ignite",
         "ult",
@@ -1625,6 +1635,7 @@ public sealed class TranscriptVocabulary
         "item",
         "items",
         "buy",
+        "buying",
         "bought",
         "build",
         "building",
@@ -1686,23 +1697,15 @@ public sealed class TranscriptVocabulary
 
     internal bool HasGameCue(List<WordResult> words, int start, int count)
     {
-        int first = start,
-            last = start + count;
-        while (
-            first > Math.Max(0, start - 5)
-            && !TranscriptPostProcessor.EndsSentence(words[first - 1])
-        )
-            first--;
-        while (
-            last < Math.Min(words.Count, start + count + 5)
-            && !TranscriptPostProcessor.EndsSentence(words[last - 1])
-        )
-            last++;
+        var (first, last) = LocalContext(words, start, count);
+        var champions = (Match?.Champions.SelectMany(c => c.Terms) ?? [])
+            .Select(TranscriptPostProcessor.Key).ToHashSet(StringComparer.Ordinal);
         if (
             words
                 .Skip(first)
                 .Take(last - first)
-                .Any(w => GameCues.Contains(TranscriptPostProcessor.Key(w.Word)))
+                .Where((_, offset) => first + offset < start || first + offset >= start + count)
+                .Any(w => GameCues.Contains(TranscriptPostProcessor.Key(w.Word)) || champions.Contains(TranscriptPostProcessor.Key(w.Word)))
         )
             return true;
         if (TranscriptPostProcessor.EndsSentence(words[start + count - 1]))
@@ -1727,6 +1730,29 @@ public sealed class TranscriptVocabulary
         return location || (noun && words[start].Probability is double p && p < 0.65);
     }
 
+    // A different voice, silence or sentence cannot license a spelling correction.
+    internal static (int First, int Last) LocalContext(List<WordResult> words, int start, int count, int radius = 5)
+    {
+        int first = start, last = start + count;
+        bool Tail(int left, int right) => right < words.Count && left >= 2
+            && words[right].OverlappingSpeech && TranscriptPostProcessor.EndsSentence(words[right])
+            && words[right].End - words[right].Start <= .8
+            && !TranscriptPostProcessor.Unknown(words[right].Speaker)
+            && (words[right].OverlappingSpeakers ?? []).Contains(words[right].Speaker, StringComparer.Ordinal)
+            && Enumerable.Range(left - 2, 3).All(i => words[i].Speaker == words[right].Speaker
+                && !words[i].OverlappingSpeech && words[i].End > words[i].Start
+                && (i == left - 2 || !TranscriptPostProcessor.EndsSentence(words[i - 1])
+                    && words[i].Start - words[i - 1].End <= .45));
+        bool Link(int left, int right) => words[left].Speaker == words[right].Speaker
+            && (!words[left].OverlappingSpeech && !words[right].OverlappingSpeech || Tail(left, right))
+            && words[left].SpeakerSource != "asr_gap" && words[right].SpeakerSource != "asr_gap"
+            && !TranscriptPostProcessor.EndsSentence(words[left])
+            && words[right].Start >= words[left].Start && words[right].Start - words[left].End <= 0.65;
+        while (first > Math.Max(0, start - radius) && Link(first - 1, first)) first--;
+        while (last < Math.Min(words.Count, start + count + radius) && Link(last - 1, last)) last++;
+        return (first, last);
+    }
+
     public static TranscriptVocabulary Default() =>
         new(
             new[]
@@ -1749,6 +1775,18 @@ public sealed class TranscriptVocabulary
                     SpokenForms = new[] { "cassio", "cass" },
                 },
                 Rule("Milio", Array.Empty<string>(), new[] { "emilio", "melio", "millio" }),
+                Rule("Ryze", Array.Empty<string>(), new[] { "rise" }),
+                Rule("Sion", Array.Empty<string>(), new[] { "silence" }),
+                new TranscriptCorrectionRule
+                {
+                    Canonical = "Krugs", ContextualAliases = ["krox", "krux", "krogs"], RequireEvidence = false,
+                    CorrectionReason = "Camp-name sound variant in an explicit camp/location construction.",
+                },
+                new TranscriptCorrectionRule
+                {
+                    Canonical = "MIA", ContextualAliases = ["miya", "m i a"], RequireEvidence = false,
+                    CorrectionReason = "Missing-lane abbreviation in an explicit lane/role construction.",
+                },
                 new TranscriptCorrectionRule
                 {
                     Canonical = "Gromp",
@@ -2285,26 +2323,44 @@ public static partial class TranscriptPostProcessor
     private static bool GuardContextualTypo(
         List<WordResult> words,
         int start,
+        int count,
         string alias,
         string canonical,
         TranscriptVocabulary vocabulary
     )
     {
+        var (first, last) = TranscriptVocabulary.LocalContext(words, start, count);
         string key = Key(alias),
-            previous = start > 0 ? Key(words[start - 1].Word) : "";
-        string next = start + 1 < words.Count ? Key(words[start + 1].Word) : "";
+            previous = start > first ? Key(words[start - 1].Word) : "";
+        string next = start + count < last ? Key(words[start + count].Word) : "";
         if (key == "cinder" && canonical == "Singed" && vocabulary.ActiveTerms.Contains("syndra"))
             return false;
+        if (canonical == "Sion" && key == "silence")
+            return next is "pathing" or "patting" || next == "is" && start + 2 < last && Key(words[start + 2].Word) == "pathing";
+        if (canonical == "Krugs")
+            return Regex.IsMatch(string.Join(' ', words.Skip(first).Take(start - first).Select(w => Key(w.Word))),
+                @"\b(?:on|at|clearing|clear|take|taking|doing|finish|finishing|steal|stealing|to)(?:\s+(?:my|his|her|our|their|the|those))*\s*$",
+                RegexOptions.CultureInvariant);
+        if (canonical == "MIA")
+            return previous is "bot" or "bottom" or "mid" or "top" or "jungle" or "support" or "adc"
+                && (start + count == words.Count || EndsSentence(words[start + count - 1])
+                    || next is "and" or "but" or "so" or "care" or "careful" or "now" or "again" or "guys");
+        if (canonical == "Singed" && key is "sing" or "singe" or "cinch" or "cinder")
+            return next is "is" or "has" or "flashed" or "ulted" or "tp" or "flash" or "ult" or "q" or "w" or "e" or "r"
+                || previous is "kill" or "hit" or "against"
+                || previous is "the" or "this" or "that" && next is "might" or "can" or "will" or "should";
         if (key == "silver")
             return previous is "picked" or "pick" or "on" or "kill" or "hit" or "flash"
-                || next is "q" or "w" or "e" or "r";
+                || next is "q" or "w" or "e" or "r" or "has" or "flashed" or "ulted";
+        if (key == "rise")
+            return next is "is" or "has" or "flashed" or "ulted" or "q" or "w" or "e" or "r"
+                || previous is "kill" or "hit" or "against";
         if (key == "grump")
             return previous is "the" or "my" or "your" or "our" or "his";
         if (key == "tier")
-            return words
-                .Skip(Math.Max(0, start - 4))
-                .Take(Math.Min(4, start))
-                .Any(w => Key(w.Word) is "building" or "build" or "buy" or "buying" or "bought");
+            return next is not ("one" or "two" or "three" or "1" or "2" or "3" or "list" or "lists" or "boots")
+                && Regex.IsMatch(string.Join(' ', words.Skip(first).Take(start - first).Select(w => Key(w.Word))),
+                    @"\b(?:building|build|buy|buying|bought)(?:\s+(?:a|the|another|my|early|first|like|uh|um))*\s*$", RegexOptions.CultureInvariant);
         return true;
     }
 

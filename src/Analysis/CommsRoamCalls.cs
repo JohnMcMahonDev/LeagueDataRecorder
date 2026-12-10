@@ -4,7 +4,7 @@ namespace League_Data_Recorder;
 
 internal static partial class CommsAnalysis
 {
-    internal const string RoamCountingRule = "Roam calls: stated lane rotations, ganks, lane swaps, teammate-join plans and enemy non-jungler movement warnings. Counts belong to the caller, not the player moving. A destination or an explicit roam/gank is required. Bare sightings, missing-only calls, waves moving, camp clears, recalls, fight footwork and retrospective/quoted plans are excluded. Same-caller repeats of the same actor/destination within 4s count once.";
+    internal const string RoamCountingRule = "Roam calls: stated lane rotations, ganks, lane swaps, teammate-join plans, enemy non-jungler movement warnings and explicit lane MIA/missing warnings. A missing warning has a distinct kind and never asserts an actual roam or invented destination/actor. Counts belong to the caller. Bare sightings, waves moving, camp clears, recalls, fight footwork and retrospective/quoted plans are excluded. Same-caller repeats of the same actor/destination or missing lane within 4s count once.";
     private sealed record RoamCandidate(int Index, string Label, string Kind, Resolution Resolution);
     private const string RoamVerb = @"(?:roam(?:ing)?|rotat(?:e|ing)|gank(?:ing)?|com(?:e|ing)|go(?:ing)?|walk(?:ing)?|run(?:ning)?|mov(?:e|ing)|head(?:ing)?|look(?:ing)?(?:\s+for\s+(?:an?\s+)?gank)?)";
 
@@ -21,6 +21,22 @@ internal static partial class CommsAnalysis
             @"\b(?<verb>roam(?:ing)?|rotat(?:e|ing))(?=\s*[.!?;]*\s*$)"
         };
         var emitted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match warning in Regex.Matches(text, @"\b(?<lane>top|mid|middle|bot|bottom|jungle)\s+(?:is\s+)?(?:MIA|missing)\b", Rx))
+        {
+            var bounds = ClauseBounds(text, warning);
+            string clause = text[bounds.Start..bounds.End], before = text[bounds.Start..warning.Index];
+            if (Question(clause) || Regex.IsMatch(before, @"\b(?:not|never)\s*$|\b(?:if|unless|suppose|imagine)\b", Rx) ||
+                Regex.IsMatch(clause, @"\b(?:last|previous)\s+(?:game|match)\b", Rx)) continue;
+            string lane = warning.Groups["lane"].Value.ToLowerInvariant() switch
+            { "bottom" => "bot", "middle" => "mid", var value => value };
+            bool? ally = Regex.IsMatch(before, @"\b(?:our|allied)\s*$", Rx) ? true :
+                Regex.IsMatch(before, @"\b(?:enemy|their|opposing)\s*$", Rx) ? false : null;
+            var group = new Player { Champion = char.ToUpperInvariant(lane[0]) + lane[1..] + " lane (actors unspecified)",
+                Role = "team", Generic = true, Ally = ally, Team = ally == true ? -2 : ally == false ? -1 : 0 };
+            string label = char.ToUpperInvariant(lane[0]) + lane[1..] + " missing; destination unknown";
+            if (emitted.Add("missing|" + lane)) yield return new(warning.Index, label, "missing_warning",
+                new(group, "lane missing warning", "An explicit lane missing/MIA warning was stated. No actor or roam destination was inferred.", u.At(warning.Index).Word.Start));
+        }
         foreach (string pattern in patterns)
             foreach (Match m in Regex.Matches(text, pattern, Rx))
             {

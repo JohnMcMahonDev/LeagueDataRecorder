@@ -9,6 +9,7 @@ internal sealed class DownloadAssetsDialog : Form
     private readonly CancellationTokenSource cancellation = new();
     private readonly string[] ids;
     private bool running;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool Succeeded { get; private set; }
     internal DownloadAssetsDialog(string[] assetIds)
     {

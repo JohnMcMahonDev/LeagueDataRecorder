@@ -13,7 +13,9 @@ internal sealed class AnalysisDataset
 
 internal sealed class AnalysisTeamGame
 {
+    internal ObjectivePreparationReport Preparation { get; set; } = new([], "");
     internal string RecordingPath { get; init; } = "";
+    internal GamePatch? Patch { get; init; }
     internal bool? IsPlayerTeam { get; init; }
     internal double? Outlook { get; set; }
     internal string GameId { get; init; } = "";
@@ -32,13 +34,21 @@ internal sealed class AnalysisTeamGame
 
 internal sealed class AnalysisPlayerGame
 {
+    internal LaneSample? LaneAt10 { get; set; }
+    internal LaneSample? LaneAt15 { get; set; }
+    internal double? KillParticipation => Game.Players.All(p => p.Kills.HasValue) && Game.Players.Sum(p => p.Kills) > 0
+        && Kills.HasValue && Assists.HasValue ? (Kills + Assists) / Game.Players.Sum(p => p.Kills) : null;
     internal CommsAnalysisPlayer? Comms { get; set; }
+    internal CommsAnalysisPlayer? Calls => CallsEnabled ? Comms : null;
+    internal bool CallsEnabled { get; set; } = true;
     internal AnalysisTeamGame Game { get; init; } = null!;
     internal string Identity { get; set; } = "";
     internal string Account { get; init; } = "";
+    internal int? ParticipantId { get; init; }
     internal string Name { get; init; } = "";
-    internal string Role { get; init; } = "";
+    internal string Role { get; set; } = "";
     internal string Champion { get; init; } = "";
+    internal string OpponentChampion { get; set; } = "";
     internal double? Kills { get; init; }
     internal double? Deaths { get; init; }
     internal double? Assists { get; init; }
@@ -51,6 +61,13 @@ internal sealed class AnalysisPlayerGame
 
 internal sealed class AnalysisStatRow
 {
+    internal double? KillParticipation { get; init; }
+    internal double? GoldDiff10 { get; init; }
+    internal double? CsDiff10 { get; init; }
+    internal double? XpDiff10 { get; init; }
+    internal double? GoldDiff15 { get; init; }
+    internal double? CsDiff15 { get; init; }
+    internal double? XpDiff15 { get; init; }
     internal double? CommsShare { get; init; }
     internal double? FightCommsShare { get; init; }
     internal double? Callouts { get; init; }
@@ -87,7 +104,7 @@ internal sealed class AnalysisStatRow
 
 internal static class GameAnalysis
 {
-    internal static readonly string[] ObjectiveNames = { "Soul", "Baron", "Herald", "Grubs", "Elder" };
+    internal static readonly string[] ObjectiveNames = { "Dragon", "Soul", "Baron", "Herald", "Grubs", "Elder", "Atakhan" };
     private const string PostSuffix = "_ParsedPostGameData.json";
 
     // Read the exact selected recording, independently of Analysis filters and
@@ -198,20 +215,62 @@ internal static class GameAnalysis
         .Select(g => Aggregate(g.Key, g.Key, g))
         .OrderByDescending(r => r.Games).ThenByDescending(r => r.WinRate).ThenBy(r => r.Name).ToList();
 
+    internal static List<AnalysisStatRow> MatchupRows(IEnumerable<AnalysisTeamGame> games, string identity, string champion) => games
+        .SelectMany(g => g.Players).Where(p => p.Identity == identity && p.Champion.Equals(champion, StringComparison.OrdinalIgnoreCase))
+        .GroupBy(p => string.IsNullOrWhiteSpace(p.OpponentChampion) ? "Unknown matchup" : p.OpponentChampion, StringComparer.OrdinalIgnoreCase)
+        .Select(g => Aggregate(g.Key, g.Key, g)).OrderByDescending(r => r.Games).ThenBy(r => r.Name).ToList();
+
+    internal static AnalysisStatRow? RoleRow(IEnumerable<AnalysisTeamGame> games, string role)
+    {
+        var players = games.Select(g => g.Players.Where(p => p.Role == role).ToArray())
+            .Where(p => p.Length == 1).Select(p => p[0]).ToArray();
+        return players.Length == 0 ? null : Aggregate(role, role, players);
+    }
+
+    internal static List<AnalysisTeamGame> ComparisonAverageGames(IEnumerable<AnalysisTeamGame> games,
+        AnalysisTeamGame current) => games.Where(g => g.TeamKey == current.TeamKey && g.GameId != current.GameId)
+            .DistinctBy(g => g.GameId).ToList();
+
+    internal static bool AttachPreparation(AnalysisDataset data, string path, ObjectivePreparationReport preparation)
+    {
+        var teams = data.Games.Where(g => g.RecordingPath == path && g.IsPlayerTeam == true).ToArray();
+        if (teams.Length != 1)
+        {
+            data.Warnings.Add($"{Path.GetFileName(path)}: preparation could not be assigned because the recording team is unknown.");
+            foreach (var game in data.Games.Where(g => g.RecordingPath == path))
+                game.Preparation = new([], "Recording-team ownership is unavailable. " + preparation.Status);
+            return false;
+        }
+        teams[0].Preparation = preparation;
+        return true;
+    }
+
     internal static void AttachComms(AnalysisDataset data, string path, CommsAnalysisReport report)
     {
         if (report.Version != CommsAnalysisReport.CurrentVersion || !report.HasTimedWords) return;
         // Voice recordings belong to the recording team. Never copy role metrics to opponents.
         var teams = data.Games.Where(g => g.RecordingPath == path && g.IsPlayerTeam == true).ToArray();
-        if (teams.Length != 1) return;
-        teams[0].Outlook = report.Outlook?.TeamVibe;
+        if (teams.Length != 1)
+        {
+            if (report.Preparation.Windows.Count > 0)
+                data.Warnings.Add($"{Path.GetFileName(path)}: preparation windows exist, but the recording team could not be identified from saved ownership or draft picks.");
+            return;
+        }
+        teams[0].Preparation = report.Preparation;
+        if (report.Preparation.Windows.Count > 0 && report.Preparation.Windows.All(w => !w.LeadSeconds.HasValue))
+            data.Warnings.Add($"{Path.GetFileName(path)}: preparation mentions/captures were found, but their spawn times are unavailable. Hover the preparation column for saved patch/map details.");
+        teams[0].Outlook = report.OutlookEnabled ? report.Outlook?.TeamVibe : null;
         foreach (var role in teams[0].Players.GroupBy(p => p.Role))
         {
             if (role.Count() != 1) continue;
             string key = VideoCommsTimeline.NormalizeRole(role.Key);
             if (!CommsAnalysis.Roles.Take(5).Contains(key)) continue;
             var metrics = report.Players.Where(p => p.Role == key && p.HasSpeakerAssignment).ToArray();
-            if (metrics.Length == 1) role.Single().Comms = metrics[0];
+            if (metrics.Length == 1)
+            {
+                role.Single().Comms = metrics[0];
+                role.Single().CallsEnabled = report.CallDetectionEnabled;
+            }
         }
     }
 
@@ -231,6 +290,13 @@ internal static class GameAnalysis
             Kills = Average(players.Select(p => p.Kills)), Deaths = deaths,
             Assists = Average(players.Select(p => p.Assists)),
             Kda = kdaGames.Count == 0 ? null : Divide(kdaGames.Sum(p => p.Kills + p.Assists), kdaGames.Sum(p => p.Deaths)),
+            KillParticipation = Average(players.Select(p => p.KillParticipation)),
+            GoldDiff10 = Average(players.Select(p => p.LaneAt10?.Gold)),
+            CsDiff10 = Average(players.Select(p => p.LaneAt10?.Cs)),
+            XpDiff10 = Average(players.Select(p => p.LaneAt10?.Xp)),
+            GoldDiff15 = Average(players.Select(p => p.LaneAt15?.Gold)),
+            CsDiff15 = Average(players.Select(p => p.LaneAt15?.Cs)),
+            XpDiff15 = Average(players.Select(p => p.LaneAt15?.Xp)),
             DamagePerMinute = damagePerMinute,
             TakenPerMinute = Average(players.Select(p => Divide(p.DamageTaken, p.Game.Minutes))),
             CsPerMinute = Average(players.Select(p => Divide(p.Cs, p.Game.Minutes))),
@@ -239,19 +305,19 @@ internal static class GameAnalysis
             DamagePerMinutePerDeath = Divide(damagePerMinute, deaths),
             CommsShare = Average(players.Select(p => p.Comms?.Share / 100)),
             FightCommsShare = Average(players.Select(p => p.Comms?.FightShare / 100)),
-            Callouts = Average(players.Select(p => p.Comms is { } c ? (double?)(c.SummonerCallouts + c.UltimateCallouts) : null)),
-            SummonerCallouts = Average(players.Select(p => (double?)p.Comms?.SummonerCallouts)),
-            UltimateCallouts = Average(players.Select(p => (double?)p.Comms?.UltimateCallouts)),
-            EnemyCallouts = Average(players.Select(p => (double?)p.Comms?.EnemyCallouts)),
-            AllyCallouts = Average(players.Select(p => (double?)p.Comms?.AllyCallouts)),
-            EnemySummonerCallouts = Average(players.Select(p => (double?)p.Comms?.EnemySummonerCallouts)),
-            EnemyUltimateCallouts = Average(players.Select(p => (double?)p.Comms?.EnemyUltimateCallouts)),
-            Tracking = Average(players.Select(p => (double?)p.Comms?.JungleMentions)),
-            RoamCalls = Average(players.Select(p => (double?)p.Comms?.RoamCalls)),
-            ObjectiveCalls = Average(players.Select(p => (double?)p.Comms?.ObjectiveCalls)),
+            Callouts = Average(players.Select(p => p.Calls is { } c ? (double?)(c.SummonerCallouts + c.UltimateCallouts) : null)),
+            SummonerCallouts = Average(players.Select(p => (double?)p.Calls?.SummonerCallouts)),
+            UltimateCallouts = Average(players.Select(p => (double?)p.Calls?.UltimateCallouts)),
+            EnemyCallouts = Average(players.Select(p => (double?)p.Calls?.EnemyCallouts)),
+            AllyCallouts = Average(players.Select(p => (double?)p.Calls?.AllyCallouts)),
+            EnemySummonerCallouts = Average(players.Select(p => (double?)p.Calls?.EnemySummonerCallouts)),
+            EnemyUltimateCallouts = Average(players.Select(p => (double?)p.Calls?.EnemyUltimateCallouts)),
+            Tracking = Average(players.Select(p => (double?)p.Calls?.JungleMentions)),
+            RoamCalls = Average(players.Select(p => (double?)p.Calls?.RoamCalls)),
+            ObjectiveCalls = Average(players.Select(p => (double?)p.Calls?.ObjectiveCalls)),
             CommsGames = players.Count(p => p.Comms is not null),
             FightCommsGames = players.Count(p => p.Comms?.FightShare is not null),
-            TrackingGames = players.Count(p => p.Comms?.JungleMentions is not null),
+            TrackingGames = players.Count(p => p.Calls?.JungleMentions is not null),
         };
     }
 
@@ -305,7 +371,9 @@ internal static class GameAnalysis
         }
         date ??= File.GetLastWriteTime(path + PostSuffix);
         double? minutes = seconds > 0 ? seconds / 60 : null;
-        int localTeam = (int)(Number(Get(root, "localPlayer"), "teamId") ?? 0);
+        int localTeam = RecordingTeamOwnership.Find(path, root) ?? 0;
+        bool bothFalse = Array(Get(root, "teams")).Count() == 2 &&
+            Array(Get(root, "teams")).All(t => Boolean(t, "isPlayerTeam") == false);
         RecordingTeamNames? nameOverrides = null;
         try { nameOverrides = RecordingTeamNames.ReadOverride(path); }
         catch (Exception ex) when (IsDataError(ex))
@@ -318,7 +386,7 @@ internal static class GameAnalysis
                 data.Warnings.Add($"{Path.GetFileName(path)}: skipped a missing or duplicate team ID.");
                 continue;
             }
-            bool? isAlly = Boolean(team, "isPlayerTeam") ?? (localTeam > 0 ? teamId == localTeam : null);
+            bool? isAlly = localTeam > 0 ? teamId == localTeam : bothFalse ? null : Boolean(team, "isPlayerTeam");
             string name = Clean(Text(team, "name"));
             string sessionName = Clean((isAlly == true ? names.Ally : isAlly == false ? names.Enemy : "") ?? "");
             if (sessionName.Length > 0) name = sessionName;
@@ -331,6 +399,7 @@ internal static class GameAnalysis
             var game = new AnalysisTeamGame
             {
                 RecordingPath = path, IsPlayerTeam = isAlly,
+                Patch = GamePatch.FromJson(root) ?? GamePatch.Read(path),
                 GameId = id, TeamId = teamId, TeamKey = key, TeamName = name,
                 GameType = GameTypes.Normalize(string.IsNullOrWhiteSpace(nameOverrides?.GameType) ? names.GameType : nameOverrides.GameType), PlayedAt = date, Minutes = minutes,
                 Won = Boolean(team, "isWinningTeam") ?? WinFromPlayers(team),
@@ -353,7 +422,7 @@ internal static class GameAnalysis
                 game.Players.Add(new AnalysisPlayerGame
                 {
                     Game = game, Identity = puuid.Length > 0 ? "puuid:" + puuid.ToLowerInvariant() : "riot:" + account.ToLowerInvariant(),
-                    Account = account, Name = account, Role = FormatRole(role),
+                    Account = account, Name = account, Role = FormatRole(role), ParticipantId = (int?)Number(p, "participantId"),
                     Champion = Text(p, "championName") is { Length: > 0 } champ ? champ : "Champion " + Text(p, "championId"),
                     Kills = Stat(stats, "kills", "CHAMPIONS_KILLED"),
                     Deaths = Stat(stats, "deaths", "NUM_DEATHS"), Assists = Stat(stats, "assists", "ASSISTS"),
@@ -365,11 +434,33 @@ internal static class GameAnalysis
             }
             if (game.Players.Count > 0) games.Add(game);
         }
+        var lanesByTeam = LaneMatchups.ReadTeams(path, root);
         foreach (var game in games)
         {
             var opponent = games.FirstOrDefault(g => g != game);
             game.OpponentKey = opponent?.TeamKey ?? "unknown";
             game.OpponentName = opponent?.TeamName ?? "Unknown opponent";
+            var lanes = lanesByTeam.GetValueOrDefault(game.TeamId) ?? new LaneTimeline([], "Unknown team side.");
+            foreach (var player in game.Players)
+            {
+                var matches = lanes.Matchups.Where(m => player.Identity.StartsWith("puuid:", StringComparison.Ordinal) &&
+                    m.Puuid.Length > 0 && player.Identity[6..].Equals(m.Puuid, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (matches.Length == 0) matches = lanes.Matchups.Where(m =>
+                    m.Player.Equals(player.Account, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (matches.Length == 0 && player.ParticipantId.HasValue)
+                    matches = lanes.Matchups.Where(m => m.ParticipantId == player.ParticipantId).ToArray();
+                var lane = matches.Length == 1 ? matches[0] : null;
+                if (lane is not null) player.Role = lane.Role;
+                player.OpponentChampion = lane?.EnemyChampion ?? "";
+                player.LaneAt10 = lane?.AtMinute(10);
+                player.LaneAt15 = lane?.AtMinute(15);
+            }
+        }
+        foreach (var game in games)
+        foreach (var player in game.Players.Where(p => p.OpponentChampion.Length == 0 && p.Role != "Unknown"))
+        {
+            var opposing = games.Where(g => g.TeamId != game.TeamId).SelectMany(g => g.Players).Where(p => p.Role == player.Role).ToArray();
+            if (opposing.Length == 1) player.OpponentChampion = opposing[0].Champion;
         }
         return games;
     }
@@ -397,13 +488,14 @@ internal static class GameAnalysis
                 string type = Text(e, "EventName");
                 string? objective = type switch
                 {
-                    "BaronKill" => "Baron", "HeraldKill" => "Herald", "HordeKill" or "VoidGrubKill" => "Grubs",
-                    "DragonKill" => Text(e, "DragonType").Equals("Elder", StringComparison.OrdinalIgnoreCase) ? "Elder" : "Soul",
+                    "BaronKill" => "Baron", "HeraldKill" => "Herald", "HordeKill" or "VoidGrubKill" => "Grubs", "AtakhanKill" => "Atakhan",
+                    "DragonKill" => Text(e, "DragonType").Equals("Elder", StringComparison.OrdinalIgnoreCase) ? "Elder" : "Dragon",
                     _ => null,
                 };
                 if (objective is null) continue;
                 if (type == "DragonKill" && Text(e, "DragonType").Length == 0)
                 {
+                    uncertain.Add("Dragon");
                     uncertain.Add("Soul");
                     uncertain.Add("Elder");
                     continue;
@@ -415,8 +507,12 @@ internal static class GameAnalysis
                 var exact = games.Where(g => g.Players.Any(p => p.Account.Equals(killer, StringComparison.OrdinalIgnoreCase))).ToArray();
                 var candidates = exact.Length > 0 ? exact : games.Where(g => g.Players.Any(p =>
                     p.Account.Split('#')[0].Equals(killer, StringComparison.OrdinalIgnoreCase))).ToArray();
-                if (candidates.Length == 1) counts[candidates[0].TeamId][objective]++;
-                else uncertain.Add(objective);
+                if (candidates.Length == 1)
+                {
+                    counts[candidates[0].TeamId][objective]++;
+                    if (objective == "Dragon") counts[candidates[0].TeamId]["Soul"]++;
+                }
+                else { uncertain.Add(objective); if (objective == "Dragon") uncertain.Add("Soul"); }
             }
             foreach (var game in games)
             {
@@ -453,8 +549,7 @@ internal static class GameAnalysis
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException) { return null; }
     }
 
-    private static string FormatRole(string role) => role.ToUpperInvariant() switch
-    { "TOP" => "Top", "JUNGLE" => "Jungle", "MIDDLE" or "MID" => "Mid", "BOTTOM" or "ADC" => "ADC", "UTILITY" or "SUPPORT" => "Support", _ => "Unknown" };
+    private static string FormatRole(string role) => LaneMatchups.Role(role) is { Length: > 0 } known ? known : "Unknown";
     private static string GetSessionId(string folder)
     {
         var parts = Path.GetFileName(folder).Split('_', 3);

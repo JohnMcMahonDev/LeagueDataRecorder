@@ -7,7 +7,6 @@ public partial class Form1
     private TabPage? gameCommsAnalysisPage, gameCommsCallsPage;
     private bool IsCommsAnalysisView => gameWorkspace?.SelectedTab is { } page &&
         (page == gameCommsAnalysisPage || page == gameCommsCallsPage);
-    private DarkButton? runCommsAnalysisButton;
     private Label? commsAnalysisStatus;
     private LoadingOverlay? commsAnalysisLoading;
     private Label? commsCalloutSummary;
@@ -22,27 +21,16 @@ public partial class Form1
     private void InitializeCommsAnalysisPage()
     {
         if (gameWorkspace is null) return;
-        gameCommsAnalysisPage = WorkspacePage("Comms analysis");
-        gameCommsCallsPage = WorkspacePage("Comms callouts");
+        gameCommsAnalysisPage = WorkspacePage("Comms stats");
+        gameCommsCallsPage = WorkspacePage("Callouts");
         gameWorkspace.TabPages.AddRange([gameCommsAnalysisPage, gameCommsCallsPage]);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
-        heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
-        heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        heading.Controls.Add(AnalysisLabel("Comms analysis", true), 0, 0);
-        var methods = WorkspaceButton("How it works", 102);
-        methods.Click += (_, _) => ShowCommsAnalysisMethods();
-        runCommsAnalysisButton = WorkspaceButton("Analyze comms", 122);
-        runCommsAnalysisButton.Enabled = false;
-        runCommsAnalysisButton.Click += async (_, _) => await RunCommsAnalysisAsync();
-        heading.Controls.Add(methods, 1, 0);
-        heading.Controls.Add(runCommsAnalysisButton, 2, 0);
-        layout.Controls.Add(heading, 0, 0);
+        var sectionTitle = AnalysisLabel("Comms stats", true);
+        layout.Controls.Add(sectionTitle, 0, 0);
         commsAnalysisStatus = AnalysisLabel("Select a transcribed game to analyze its comms.");
         layout.Controls.Add(commsAnalysisStatus, 0, 1);
         var body = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -58,7 +46,7 @@ public partial class Form1
         for (int i = 0; i < countRules.Length; i++) commsAnalysisPlayers.Columns[i + 5].ToolTipText = countRules[i];
         summary.Controls.Add(commsAnalysisPlayers);
         historyToolTip.SetToolTip(commsAnalysisPlayers,
-            "Click a callout count to see matching calls. Speaking time excludes silence; overlap and fight shares are estimates. See How it works for counting rules.");
+            "Click a callout count to see matching calls. Speaking time excludes silence; overlap and fight shares are estimates.");
         commsAnalysisPlayers.CellClick += (_, e) =>
         {
             if (e.RowIndex < 0 || e.ColumnIndex < 5 || commsCallFilter is null || commsSpeakerFilter is null || commsScopeFilter is null ||
@@ -120,6 +108,7 @@ public partial class Form1
             var page = gameWorkspace.SelectedTab!;
             page.Controls.Add(layout);
             bool showCalls = page == gameCommsCallsPage;
+            sectionTitle.Text = showCalls ? "Callouts" : "Comms stats";
             summary.Visible = !showCalls;
             calls.Visible = showCalls;
             if (showCalls) calls.BringToFront(); else summary.BringToFront();
@@ -153,19 +142,23 @@ public partial class Form1
         if (commsCallFilter is not null) commsCallFilter.SelectedIndex = 0;
         if (commsSpeakerFilter is not null) commsSpeakerFilter.SelectedIndex = 0;
         if (commsScopeFilter is not null) commsScopeFilter.SelectedIndex = 0;
-        if (runCommsAnalysisButton is not null) runCommsAnalysisButton.Enabled = false;
         foreach (var grid in new[] { commsAnalysisPlayers, commsAnalysisCalls }) grid?.Rows.Clear();
         if (commsAnalysisStatus is not null) commsAnalysisStatus.Text = "Select a transcribed game to analyze its comms.";
         if (commsCalloutSummary is not null) commsCalloutSummary.Text = "Detected callouts appear here automatically. Double-click a row to play it in Overview.";
     }
-    private void SetCommsAnalysisInput(TranscriptionResult transcript, IReadOnlyDictionary<string, string>? roles)
+    private void SetCommsAnalysisInput(TranscriptionResult transcript, IReadOnlyDictionary<string, string>? roles,
+        CommsAnalysisReport? report = null)
     {
         commsAnalysisGame = GetSelectedRecording()?.Name;
         commsAnalysisTranscript = transcript;
+        commsAnalysisReport = report;
         commsAnalysisRoles = roles is null ? new Dictionary<string, string>() : new Dictionary<string, string>(roles);
-        if (runCommsAnalysisButton is not null) runCommsAnalysisButton.Enabled = true;
-        if (commsAnalysisStatus is not null) commsAnalysisStatus.Text = "Ready. Analyze comms shares, spell callouts, tracking and objective calls from the saved transcript.";
-        if (IsCommsAnalysisView) _ = RunCommsAnalysisAsync();
+        if (commsAnalysisStatus is not null) commsAnalysisStatus.Text = "Loading comms statistics…";
+        if (report is not null)
+        {
+            RenderCommsAnalysis();
+        }
+        else if (IsCommsAnalysisView) _ = RunCommsAnalysisAsync();
     }
     private async Task ShowCommsAnalysisAsync()
     {
@@ -178,26 +171,28 @@ public partial class Form1
         if (commsAnalysisTranscript is not { } transcript || commsAnalysisGame is not { } path ||
             GetSelectedRecording()?.Name != path || commsAnalysisCts is not null) return;
         var roles = commsAnalysisRoles;
+        var settings = transcriptionSettings;
         using var cts = new CancellationTokenSource();
         commsAnalysisCts = cts;
         commsAnalysisLoading?.SetBusy(true, "Analyzing comms and team Outlook…");
         UpdateHistoryActions();
-        if (runCommsAnalysisButton is not null) runCommsAnalysisButton.Enabled = false;
         if (commsAnalysisStatus is not null) commsAnalysisStatus.Text = "Analyzing saved comms and game events…";
         try
         {
             var result = await Task.Run(async () =>
             {
-                var catalog = await LeagueAliasCatalog.LoadAsync(cancellationToken: cts.Token);
-                var report = CommsAnalysis.Analyze(path, transcript, roles, catalog, cts.Token);
-                cts.Token.ThrowIfCancellationRequested();
-                CommsAnalysis.SaveReport(path, report);
-                return report;
+                return await CommsAnalysisCache.GetAsync(path, GetTranscriptOutputPath(path),
+                    () => ReadTranscriptAsync(path), settings.CallDetectionEnabled,
+                    settings.Emotion.Enabled, cts.Token);
             }, cts.Token);
+            if (result is null) return;
             if (cts.IsCancellationRequested || IsDisposed || Disposing || commsAnalysisGame != path ||
                 !ReferenceEquals(transcript, commsAnalysisTranscript)) return;
             commsAnalysisReport = result;
+            videoReview?.SetPreparation(path, result.Preparation);
             RenderCommsAnalysis();
+            videoReview?.SetCalls(path, VideoCallTimeline.Build(result.Findings, roles,
+                displayedShareChampions, VideoPortrait), result.Outlook is { } outlook ? VideoCommsTone.FromReport(outlook) : null);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
@@ -210,11 +205,9 @@ public partial class Form1
         {
             if (ReferenceEquals(commsAnalysisCts, cts))
             { commsAnalysisCts = null; if (!IsDisposed && !Disposing) commsAnalysisLoading?.SetBusy(false); }
-            if (!IsDisposed && !Disposing && runCommsAnalysisButton is not null)
+            if (!IsDisposed && !Disposing)
             {
                 UpdateHistoryActions();
-                runCommsAnalysisButton.Enabled = commsAnalysisTranscript is not null;
-                runCommsAnalysisButton.Text = commsAnalysisReport is null ? "Analyze comms" : "Reanalyze";
                 // A selection/role change can finish loading while the previous analysis is cancelling.
                 if (IsCommsAnalysisView && commsAnalysisTranscript is not null &&
                     !ReferenceEquals(transcript, commsAnalysisTranscript) && commsAnalysisReport is null)
@@ -231,7 +224,7 @@ public partial class Form1
         {
             string name = CommsRoleName(p.Role);
             if (displayedShareChampions.TryGetValue(p.Role, out string? champion)) name += " · " + champion;
-            bool available = !CommsAnalysis.Roles.Take(5).Contains(p.Role) || p.HasSpeakerAssignment;
+            bool available = report.CallDetectionEnabled && (!CommsAnalysis.Roles.Take(5).Contains(p.Role) || p.HasSpeakerAssignment);
             int row = commsAnalysisPlayers.Rows.Add(name, CommsTime(p.Seconds), CommsPercent(p.Share), CommsTime(p.FightSeconds),
                 CommsPercent(p.FightShare), available ? p.EnemyCallouts : "—", available ? p.JungleMentions?.ToString() ?? "—" : "—", available ? p.ObjectiveCalls : "—", available ? p.RoamCalls : "—");
             commsAnalysisPlayers.Rows[row].Tag = p;
@@ -247,6 +240,7 @@ public partial class Form1
         commsAnalysisStatus!.Text = $"{enemy} enemy callouts · " +
             (report.AudioToGameSeconds.HasValue ? $"{report.Findings.Count(f => f.Category == "Jungle <15:00")} Tracking · " : "") +
             $"{report.Findings.Count(f => f.Category == "Objective")} objective calls · {report.Findings.Count(f => f.Category == "Roam")} roam calls.\n{timing}";
+        if (!report.CallDetectionEnabled) commsAnalysisStatus.Text = "Call detection is disabled in Settings → Analysis.\n" + timing;
 
         commsAnalysisPlayers.ClearSelection();
     }
@@ -254,6 +248,11 @@ public partial class Form1
     {
         if (commsAnalysisCalls is null) return;
         commsAnalysisCalls.Rows.Clear();
+        if (commsAnalysisReport is { CallDetectionEnabled: false })
+        {
+            if (commsCalloutSummary is not null) commsCalloutSummary.Text = "Call detection is disabled. Enable it in Settings → Analysis to detect calls.";
+            return;
+        }
         string filter = commsCallFilter?.SelectedIndex switch { 1 => "Summoner", 2 => "Ultimate", 3 => "Jungle <15:00", 4 => "Objective", 5 => "Roam", _ => "" };
         int speakerIndex = commsSpeakerFilter?.SelectedIndex ?? 0;
         string? speaker = speakerIndex > 0 ? CommsAnalysis.Roles[speakerIndex - 1] : null;
@@ -295,19 +294,6 @@ public partial class Form1
         if (commsAnalysisGame != GetSelectedRecording()?.Name || videoReview?.HasVideo != true) return;
         if (gameWorkspace is not null) gameWorkspace.SelectedIndex = 0;
         videoReview.SeekToComms(seconds);
-    }
-    private void ShowCommsAnalysisMethods()
-    {
-        var report = commsAnalysisReport ?? new CommsAnalysisReport();
-        using var dialog = new Form { Text = "Comms analysis methods and data coverage", StartPosition = FormStartPosition.CenterParent,
-            ClientSize = new Size(720, 480), MinimumSize = new Size(480, 320), BackColor = AppTheme.Surface, ForeColor = AppTheme.Text, Font = Font };
-        var text = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-            BackColor = AppTheme.Surface, ForeColor = AppTheme.Text, BorderStyle = BorderStyle.None,
-            Text = report.ShareMethod + "\r\n\r\n" + report.FightMethod + "\r\n\r\n" + report.ObjectiveMethod + "\r\n\r\n" + report.RoamMethod + "\r\n\r\n" + report.CalloutMethod + "\r\n\r\n" +
-                string.Join("\r\n\r\n", report.Notes) + "\r\n\r\nRecovered overlapping speech contributes estimated time to its identified speakers. Callouts with unresolved overlap stay separate; consistent speakers can be attributed when non-overlap words anchor the sentence. Transcription and speaker-role errors can affect results." };
-        dialog.Padding = new Padding(16);
-        dialog.Controls.Add(text);
-        dialog.ShowDialog(this);
     }
     private static string CommsRoleName(string role) => role switch { "adc" => "ADC", "unknown" => "Unassigned", "overlap" => "Overlap", _ => char.ToUpperInvariant(role[0]) + role[1..] };
     private static string CommsPercent(double? value) => value.HasValue ? $"{value:F1}%" : "—";

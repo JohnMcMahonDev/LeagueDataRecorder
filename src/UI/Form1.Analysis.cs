@@ -27,11 +27,15 @@ public partial class Form1
     private WorkspaceTabs analysisWorkspace = null!;
     private TabPage analysisPlayersPage = null!;
     private TabPage analysisChampionsPage = null!;
+    private TabPage analysisChampionTrendPage = null!;
+    private PlayerStatTrendControl analysisPlayerTrend = null!, analysisChampionTrend = null!;
+    private DarkTranscriptGrid analysisMatchupsGrid = null!;
+    private Label analysisChampionTrendLabel = null!;
     private DarkButton analysisFiltersButton = null!;
     private DarkSurface analysisExtraFilters = null!;
     private RowStyle analysisExtraFiltersRow = null!;
 
-    private sealed record AnalysisChoice(string Key, string Name)
+    private sealed record AnalysisChoice(string Key, string Name, string Side = "")
     {
         public override string ToString() => Name;
     }
@@ -57,7 +61,7 @@ public partial class Form1
         var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
-        heading.Controls.Add(AnalysisLabel("Team analysis", true), 0, 0);
+        heading.Controls.Add(AnalysisLabel("Team stats", true), 0, 0);
         analysisRefreshButton = AnalysisButton("Refresh");
         heading.Controls.Add(analysisRefreshButton, 1, 0);
         layout.Controls.Add(heading, 0, 0);
@@ -70,6 +74,7 @@ public partial class Form1
         filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
         filters.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         analysisTeamCombo = AnalysisCombo("Team");
+        ConfigureTeamChoiceColors();
         analysisTypeCombo = AnalysisCombo("Game type");
         analysisOpponentCombo = AnalysisCombo("Opponent");
         analysisFromDate = AnalysisDate("Start date (check to enable)");
@@ -135,9 +140,11 @@ public partial class Form1
 
         analysisWorkspace = WorkspaceView();
         analysisPlayersPage = WorkspacePage("Players");
-        analysisChampionsPage = WorkspacePage("Champion breakdown");
+        analysisChampionsPage = WorkspacePage("Player");
+        analysisChampionTrendPage = WorkspacePage("Champion");
         var objectivesPage = WorkspacePage("Objectives");
-        analysisWorkspace.TabPages.AddRange(new[] { analysisPlayersPage, analysisChampionsPage, objectivesPage });
+        analysisWorkspace.TabPages.AddRange(new[] { analysisPlayersPage, analysisChampionsPage, analysisChampionTrendPage, objectivesPage });
+        InitializeGameComparison();
         var detailLayout = new TableLayoutPanel
         { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
         detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -149,18 +156,21 @@ public partial class Form1
         var navButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
         var playersTab = WorkspaceButton("Players", 100);
         var objectivesTab = WorkspaceButton("Objectives", 110);
+        var comparisonTab = WorkspaceButton("Compare games", 135);
+        comparisonTab.Click += (_, _) => analysisWorkspace.SelectedTab = analysisComparisonPage;
         var moreStats = WorkspaceButton("More stats", 118);
         playersTab.Click += (_, _) => analysisWorkspace.SelectedTab = analysisPlayersPage;
         objectivesTab.Click += (_, _) => analysisWorkspace.SelectedTab = objectivesPage;
         void UpdateNavigation()
         {
-            StyleSectionButton(playersTab, analysisWorkspace.SelectedTab != objectivesPage);
+            StyleSectionButton(playersTab, analysisWorkspace.SelectedTab == analysisPlayersPage || analysisWorkspace.SelectedTab == analysisChampionsPage || analysisWorkspace.SelectedTab == analysisChampionTrendPage);
+            StyleSectionButton(comparisonTab, analysisWorkspace.SelectedTab == analysisComparisonPage);
             StyleSectionButton(objectivesTab, analysisWorkspace.SelectedTab == objectivesPage);
-            moreStats.Visible = analysisWorkspace.SelectedTab != objectivesPage;
+            moreStats.Visible = analysisWorkspace.SelectedTab == analysisPlayersPage || analysisWorkspace.SelectedTab == analysisChampionsPage;
         }
         analysisWorkspace.SelectedIndexChanged += (_, _) => UpdateNavigation();
         UpdateNavigation();
-        navButtons.Controls.AddRange(new Control[] { playersTab, objectivesTab });
+        navButtons.Controls.AddRange(new Control[] { playersTab, objectivesTab, comparisonTab });
         nav.Controls.Add(navButtons, 0, 0);
         nav.Controls.Add(moreStats, 1, 0);
         moreStats.Click += (_, _) =>
@@ -179,7 +189,7 @@ public partial class Form1
         playersLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         playersLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         playersLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var playerHeading = AnalysisLabel("Player averages · Click a player name for champion stats", true);
+        var playerHeading = AnalysisLabel("Player averages · Click a player name for history and champion stats", true);
         playerHeading.AutoEllipsis = true;
         analysisPlayersGrid = AnalysisGrid("Player averages");
         playersLayout.Controls.Add(playerHeading, 0, 0);
@@ -187,41 +197,85 @@ public partial class Form1
         analysisPlayersPage.Controls.Add(playersLayout);
 
         var championsLayout = new TableLayoutPanel
-        { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
         championsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         championsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        championsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var playerTrendHeight = new RowStyle(SizeType.Absolute, ThemeDrawing.Px(this, 150));
+        championsLayout.RowStyles.Add(playerTrendHeight);
+        championsLayout.SizeChanged += (_, _) => playerTrendHeight.Height = Math.Max(ThemeDrawing.Px(this, 150),
+            (championsLayout.ClientSize.Height - ThemeDrawing.Px(this, 74)) * .275F);
+        championsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        championsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 72.5F));
         var championHeading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         championHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
         championHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var back = WorkspaceButton("Back to players", 118);
         back.Click += (_, _) => { analysisWorkspace.SelectedTab = analysisPlayersPage; analysisPlayersGrid.Focus(); };
         championHeading.Controls.Add(back, 0, 0);
-        analysisChampionLabel = AnalysisLabel("Champion breakdown", true);
+        analysisChampionLabel = AnalysisLabel("Player history", true);
         analysisChampionLabel.AutoEllipsis = true;
         championHeading.Controls.Add(analysisChampionLabel, 1, 0);
         analysisChampionsGrid = AnalysisGrid("Champion averages; champion names are available on each portrait");
         ConfigureAnalysisChampionCells();
+        analysisPlayerTrend = new PlayerStatTrendControl();
+        analysisChampionTrend = new PlayerStatTrendControl();
         championsLayout.Controls.Add(championHeading, 0, 0);
-        championsLayout.Controls.Add(analysisChampionsGrid, 0, 1);
+        championsLayout.Controls.Add(analysisPlayerTrend, 0, 1);
+        championsLayout.Controls.Add(AnalysisLabel("Champion averages · Click a champion to view its history", true), 0, 2);
+        championsLayout.Controls.Add(analysisChampionsGrid, 0, 3);
         analysisChampionsPage.Controls.Add(championsLayout);
+
+        var championTrendLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
+        championTrendLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        championTrendLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        var championTrendHeight = new RowStyle(SizeType.Absolute, ThemeDrawing.Px(this, 150));
+        championTrendLayout.RowStyles.Add(championTrendHeight);
+        championTrendLayout.SizeChanged += (_, _) => championTrendHeight.Height = Math.Max(ThemeDrawing.Px(this, 150),
+            (championTrendLayout.ClientSize.Height - ThemeDrawing.Px(this, 74)) * .5F);
+        championTrendLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        championTrendLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var trendHeading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        trendHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
+        trendHeading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var backToPlayer = WorkspaceButton("Back to player", 118);
+        backToPlayer.Click += (_, _) => analysisWorkspace.SelectedTab = analysisChampionsPage;
+        analysisChampionTrendLabel = AnalysisLabel("Champion history", true);
+        trendHeading.Controls.Add(backToPlayer, 0, 0);
+        trendHeading.Controls.Add(analysisChampionTrendLabel, 1, 0);
+        championTrendLayout.Controls.Add(trendHeading, 0, 0);
+        championTrendLayout.Controls.Add(analysisChampionTrend, 0, 1);
+        analysisMatchupsGrid = AnalysisGrid("Champion matchups and average statistics");
+        championTrendLayout.Controls.Add(AnalysisLabel("Matchups played", true), 0, 2);
+        championTrendLayout.Controls.Add(analysisMatchupsGrid, 0, 3);
+        analysisChampionTrendPage.Controls.Add(championTrendLayout);
+        analysisChampionsGrid.SelectionChanged += (_, _) => RenderChampionTrend();
+        analysisChampionsGrid.CellClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex >= 0 && analysisChampionsGrid.Columns[e.ColumnIndex].Name is "ChampionIcon" or "Name")
+                analysisWorkspace.SelectedTab = analysisChampionTrendPage;
+        };
+        analysisChampionsGrid.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter || analysisChampionsGrid.CurrentRow is null) return;
+            analysisWorkspace.SelectedTab = analysisChampionTrendPage;
+            e.Handled = e.SuppressKeyPress = true;
+        };
 
         var objectivesLayout = new TableLayoutPanel
         { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
-        objectivesLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        objectivesLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         objectivesLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         objectivesLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        objectivesLayout.Controls.Add(AnalysisLabel("With = secured by your team · Vs = secured by the opponent. Missing histories are excluded."), 0, 0);
         analysisObjectivesGrid = AnalysisGrid("Team objective results");
         objectivesLayout.Controls.Add(analysisObjectivesGrid, 0, 1);
         objectivesPage.Controls.Add(objectivesLayout);
 
-        analysisStatusLabel = AnalysisLabel("Open Analysis to load saved games. Per-minute stats use each game's duration.");
+        analysisStatusLabel = AnalysisLabel("Open Stats to load saved games. Per-minute stats use each game's duration.");
         analysisStatusLabel.AutoEllipsis = true;
         layout.Controls.Add(analysisStatusLabel, 0, 5);
         analysisPageTab.Controls.Add(layout);
         analysisLoading = LoadingOverlay.Attach(analysisPageTab);
-        analysisRefreshButton.Click += async (_, _) => await RefreshAnalysisAsync();
+        analysisRefreshButton.Click += async (_, _) => await RefreshAnalysisAsync(refreshMatchData: true);
         analysisTeamCombo.SelectedIndexChanged += (_, _) =>
         {
             if (analysisRendering) return;
@@ -271,7 +325,7 @@ public partial class Form1
 
     private void analysisNavButton_Click(object? sender, EventArgs e) => tabControl1.SelectedTab = analysisPageTab;
 
-    private async Task RefreshAnalysisAsync()
+    private async Task RefreshAnalysisAsync(bool refreshMatchData = false)
     {
         if (IsDisposed || Disposing) return;
         analysisLoadCts?.Cancel();
@@ -280,33 +334,13 @@ public partial class Form1
         int version = ++analysisLoadVersion;
         string root = folderTextBox.Text.Trim();
         string team = AnalysisSelectedKey(analysisTeamCombo);
+        var settings = transcriptionSettings;
         analysisRefreshButton.Enabled = false;
         analysisLoading.SetBusy(true, "Loading saved games and comms analysis…");
-        analysisStatusLabel.Text = "Loading game statistics and analyzing saved comms…";
+        analysisStatusLabel.Text = "Loading game statistics and cached comms reports…";
         try
         {
-            var dataset = await Task.Run(async () =>
-            {
-                var data = GameAnalysis.Load(root, cts.Token);
-                var catalog = await LeagueAliasCatalog.LoadAsync(cancellationToken: cts.Token);
-                foreach (string path in data.Games.Select(g => g.RecordingPath).Distinct())
-                {
-                    cts.Token.ThrowIfCancellationRequested();
-                    try
-                    {
-                        var transcript = await ReadTranscriptAsync(path);
-                        if (transcript is null) continue;
-                        var roles = await TranscribeAudio.ReadSpeakerRoleLabelsAsync(transcript.JsonPath, cancellationToken: cts.Token);
-                        var report = CommsAnalysis.Analyze(path, transcript, roles, catalog, cts.Token);
-                        GameAnalysis.AttachComms(data, path, report);
-                        cts.Token.ThrowIfCancellationRequested();
-                        CommsAnalysis.SaveReport(path, report);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
-                    { data.Warnings.Add($"{Path.GetFileName(path)} comms: {ex.Message}"); }
-                }
-                return data;
-            }, cts.Token);
+            var dataset = await Task.Run(() => GameAnalysis.Load(root, cts.Token), cts.Token);
             if (IsDisposed || Disposing || version != analysisLoadVersion) return;
             analysisDataset = dataset;
             analysisRendering = true;
@@ -324,7 +358,7 @@ public partial class Form1
                 var teams = dataset.Games.GroupBy(g => g.TeamKey)
                     .OrderByDescending(g => g.Select(x => x.GameId).Distinct().Count())
                     .ThenBy(g => g.First().TeamName, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => new AnalysisChoice(g.Key, g.First().TeamName)).ToArray();
+                    .Select(g => new AnalysisChoice(g.Key, g.First().TeamName, TeamChoiceSide(g))).ToArray();
                 analysisTeamCombo.Items.AddRange(teams.Cast<object>().ToArray());
                 var chosen = teams.FirstOrDefault(t => t.Key == team) ??
                     teams.FirstOrDefault(t => t.Name.Equals(allyTeamTextBox.Text.Trim(), StringComparison.OrdinalIgnoreCase)) ??
@@ -333,6 +367,55 @@ public partial class Form1
             }
             finally { analysisRendering = false; }
             UpdateAnalysisOpponents();
+            RenderAnalysis();
+            // Game statistics are usable immediately, including on a first run
+            // with no comms cache. Enrich them without blocking the workspace.
+            analysisLoading.SetBusy(false);
+            var paths = dataset.Games.Select(g => g.RecordingPath).Distinct().ToArray();
+            long renderedAt = Environment.TickCount64;
+            for (int i = 0; i < paths.Length; i++)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                if (IsDisposed || Disposing || version != analysisLoadVersion) return;
+                string path = paths[i];
+                analysisStatusLabel.Text = $"Game stats ready · loading comms report {i + 1}/{paths.Length}…";
+                try
+                {
+                    var transcript = await Task.Run(() => ReadTranscriptAsync(path), cts.Token);
+                    async Task<ObjectivePreparationReport> LoadPreparation() => await Task.Run(() =>
+                    {
+                        if (!settings.CallDetectionEnabled) return new ObjectivePreparationReport([], "Call detection is disabled in Settings → Analysis.");
+                        if (transcript is null) return new ObjectivePreparationReport([], "No saved timed transcript was found for this recording.");
+                        var timing = new CommsAnalysisReport();
+                        double? offset = CommsAnalysis.AudioToGameOffset(path, transcript, timing);
+                        var result = ObjectivePreparation.Analyze(path, transcript, offset);
+                        return offset.HasValue ? result : result with { Status = result.Status + " " + string.Join(" ", timing.Notes) };
+                    }, cts.Token);
+                    var preparation = await LoadPreparation();
+                    if (refreshMatchData && settings.CallDetectionEnabled && transcript is not null &&
+                        !preparation.Windows.Any(w => w.LeadSeconds.HasValue))
+                    {
+                        analysisStatusLabel.Text = $"Refreshing League match data {i + 1}/{paths.Length}…";
+                        await RetryMatchTimelineForProcessingAsync(path, cts.Token);
+                        preparation = await LoadPreparation();
+                    }
+                    if (IsDisposed || Disposing || version != analysisLoadVersion || cts.IsCancellationRequested) return;
+                    GameAnalysis.AttachPreparation(dataset, path, preparation);
+                    RenderAnalysis();
+                    var report = await Task.Run(() => CommsAnalysisCache.GetAsync(path, GetTranscriptOutputPath(path),
+                        () => Task.FromResult(transcript), settings.CallDetectionEnabled, settings.Emotion.Enabled, cts.Token), cts.Token);
+                    if (IsDisposed || Disposing || version != analysisLoadVersion || cts.IsCancellationRequested) return;
+                    if (report is not null)
+                    {
+                        report.Preparation = preparation;
+                        GameAnalysis.AttachComms(dataset, path, report);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
+                { dataset.Warnings.Add($"{Path.GetFileName(path)} comms: {ex.Message}"); }
+                if (Environment.TickCount64 - renderedAt >= 500)
+                { RenderAnalysis(); renderedAt = Environment.TickCount64; }
+            }
             RenderAnalysis();
         }
         catch (OperationCanceledException) { }
@@ -382,6 +465,7 @@ public partial class Form1
         DateTime? to = analysisToDate.Checked ? analysisToDate.Value.Date : null;
         analysisFilteredGames = GameAnalysis.Filter(analysisDataset, AnalysisSelectedKey(analysisTeamCombo),
             AnalysisSelectedKey(analysisTypeCombo), AnalysisSelectedKey(analysisOpponentCombo), from, to);
+        UpdateGameComparisonChoices();
         string previousPlayer = AnalysisSelectedPlayer();
         var games = analysisFilteredGames;
         int wins = games.Count(g => g.Won == true), losses = games.Count(g => g.Won == false);
@@ -394,6 +478,11 @@ public partial class Form1
             $"Team Outlook {OutlookScore(games.Select(g => g.Outlook).Average())}   ·   Avg game {Duration(games)}   ·   Avg win {Duration(games.Where(g => g.Won == true))}" +
             $"   ·   Avg loss {Duration(games.Where(g => g.Won == false))}" +
             (games.Count > wins + losses ? $"   ·   {games.Count - wins - losses} unknown results" : "");
+        var prep = games.SelectMany(g => g.Preparation.Windows).Where(w => w.LeadSeconds.HasValue).ToArray();
+        if (games.Count > 0) analysisSummaryLabel.Text =
+            $"Prep before spawn {SecondsLabel(GameAnalysis.Average(prep.Select(w => w.LeadSeconds)))}   ·   " + analysisSummaryLabel.Text;
+        historyToolTip.SetToolTip(analysisSummaryLabel, ObjectivePreparation.Method + "\n" +
+            string.Join("\n", games.Select(g => g.Preparation.Status.Replace(ObjectivePreparation.Method, "").Trim()).Where(s => s.Length > 0).Distinct().Take(3)));
         analysisRendering = true;
         try
         {
@@ -425,10 +514,29 @@ public partial class Form1
         if (analysisRendering) return;
         string identity = AnalysisSelectedPlayer();
         string player = analysisPlayersGrid.CurrentRow?.Cells["Name"].Value as string ?? "Select a player above";
-        analysisChampionLabel.Text = player + " · Champion breakdown";
-        if (identity.Length == 0 && analysisWorkspace.SelectedTab == analysisChampionsPage)
+        analysisChampionLabel.Text = player + " · Performance history";
+        if (identity.Length == 0 && (analysisWorkspace.SelectedTab == analysisChampionsPage || analysisWorkspace.SelectedTab == analysisChampionTrendPage))
             analysisWorkspace.SelectedTab = analysisPlayersPage;
+        string? selectedChampion = analysisChampionsGrid.CurrentRow?.Cells["Key"].Value as string;
         BindAnalysisStats(analysisChampionsGrid, GameAnalysis.ChampionRows(analysisFilteredGames, identity), "Champion");
+        var selectedRow = analysisChampionsGrid.Rows.Cast<DataGridViewRow>()
+            .FirstOrDefault(r => (string?)r.Cells["Key"].Value == selectedChampion);
+        if (selectedRow is not null) analysisChampionsGrid.CurrentCell = selectedRow.Cells["ChampionIcon"];
+        analysisPlayerTrend.SetPlayers(analysisFilteredGames.SelectMany(g => g.Players).Where(p => p.Identity == identity));
+        RenderChampionTrend();
+    }
+
+    private void RenderChampionTrend()
+    {
+        if (analysisRendering || analysisChampionTrend is null) return;
+        string identity = AnalysisSelectedPlayer();
+        string champion = analysisChampionsGrid.CurrentRow?.Cells["Key"].Value as string ?? "";
+        string player = analysisPlayersGrid.CurrentRow?.Cells["Name"].Value as string ?? "";
+        analysisChampionTrendLabel.Text = player + " · " + AnalysisChampionDisplayName(champion) + " history and matchups";
+        BindAnalysisStats(analysisMatchupsGrid, GameAnalysis.MatchupRows(analysisFilteredGames, identity, champion), "Champion");
+        analysisMatchupsGrid.Columns["Name"]!.HeaderText = "Opponent";
+        analysisChampionTrend.SetPlayers(analysisFilteredGames.SelectMany(g => g.Players)
+            .Where(p => p.Identity == identity && p.Champion.Equals(champion, StringComparison.OrdinalIgnoreCase)));
     }
 
     private void RenderAnalysisObjectives()
@@ -442,6 +550,7 @@ public partial class Form1
             table.Columns.Add(prefix + "Losses", typeof(int));
             table.Columns.Add(prefix + "WinRate", typeof(double));
         }
+        table.Columns.Add("PrepSeconds", typeof(double));
         foreach (string objective in GameAnalysis.ObjectiveNames)
         {
             var row = table.NewRow();
@@ -460,6 +569,10 @@ public partial class Form1
                 row[prefix + "Losses"] = losses;
                 row[prefix + "WinRate"] = wins + losses == 0 ? DBNull.Value : (object)((double)wins / (wins + losses));
             }
+            string kind = objective.ToLowerInvariant();
+            var prep = analysisFilteredGames.SelectMany(g => g.Preparation.Windows)
+                .Where(w => w.Kind == kind && w.LeadSeconds.HasValue).ToArray();
+            row["PrepSeconds"] = GameAnalysis.Average(prep.Select(w => w.LeadSeconds)) is double lead ? lead : DBNull.Value;
             table.Rows.Add(row);
         }
         analysisObjectivesGrid.DataSource = table;
@@ -470,6 +583,12 @@ public partial class Form1
                 .Replace("Wins", " wins").Replace("Losses", " losses");
             column.DefaultCellStyle.Format = column.Name.EndsWith("WinRate", StringComparison.Ordinal) ? "P1" : "0";
         }
+        analysisObjectivesGrid.Columns["PrepSeconds"]!.HeaderText = "Prep before spawn (s)";
+        analysisObjectivesGrid.Columns["PrepSeconds"]!.DefaultCellStyle.Format = "0.0";
+        analysisObjectivesGrid.Columns["PrepSeconds"]!.DisplayIndex = 1;
+        analysisObjectivesGrid.Columns["PrepSeconds"]!.Width = 155;
+        analysisObjectivesGrid.Columns["PrepSeconds"]!.ToolTipText = ObjectivePreparation.Method + "\n" +
+            string.Join("\n", analysisFilteredGames.Select(g => g.Preparation.Status.Replace(ObjectivePreparation.Method, "").Trim()).Where(s => s.Length > 0).Distinct().Take(3));
         analysisObjectivesGrid.Columns["Objective"]!.Frozen = true;
     }
 
@@ -489,6 +608,15 @@ public partial class Form1
                 Value(r.VisionPerMinute), Value(r.WinRate), Value(r.CommsShare), Value(r.FightCommsShare), Value(r.Callouts),
                 Value(r.Tracking), Value(r.SummonerCallouts), Value(r.UltimateCallouts), Value(r.EnemyCallouts),
                 Value(r.EnemySummonerCallouts), Value(r.EnemyUltimateCallouts), Value(r.RoamCalls), Value(r.ObjectiveCalls), r.Games, Value(r.DamagePerMinutePerDeath), r.Key);
+        foreach (string metric in new[] { "KillParticipation", "GoldDiff10", "CsDiff10", "XpDiff10", "GoldDiff15", "CsDiff15", "XpDiff15" })
+            table.Columns.Add(metric, typeof(double));
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i]; var row = table.Rows[i];
+            row["KillParticipation"] = Value(r.KillParticipation);
+            row["GoldDiff10"] = Value(r.GoldDiff10); row["CsDiff10"] = Value(r.CsDiff10); row["XpDiff10"] = Value(r.XpDiff10);
+            row["GoldDiff15"] = Value(r.GoldDiff15); row["CsDiff15"] = Value(r.CsDiff15); row["XpDiff15"] = Value(r.XpDiff15);
+        }
         bool champions = title == "Champion";
         if (champions)
         {
@@ -514,6 +642,8 @@ public partial class Form1
         grid.Columns["Key"]!.Visible = false;
         var headers = new Dictionary<string, string>
         {
+            ["KillParticipation"] = "KP %", ["GoldDiff10"] = "Gold Δ @10", ["CsDiff10"] = "CS Δ @10", ["XpDiff10"] = "XP Δ @10",
+            ["GoldDiff15"] = "Gold Δ @15", ["CsDiff15"] = "CS Δ @15", ["XpDiff15"] = "XP Δ @15",
             ["Name"] = title, ["Kda"] = "KDA", ["DamagePerMinute"] = "Damage/min", ["TakenPerMinute"] = "Taken/min",
             ["CsPerMinute"] = "CS/min", ["GoldPerMinute"] = "Gold/min", ["VisionPerMinute"] = "Vision/min",
             ["WinRate"] = "Win %", ["DamagePerMinutePerDeath"] = "Dmg/min/death",
@@ -533,12 +663,13 @@ public partial class Form1
             if (column.Name is "RoamCalls" or "ObjectiveCalls") column.Width = 112;
             if (column.Name.EndsWith("Callouts", StringComparison.Ordinal)) column.Width = column.Name == "EnemyCallouts" ? 108 : 136;
             column.DefaultCellStyle.Alignment = column.ValueType == typeof(string) ? DataGridViewContentAlignment.MiddleLeft : DataGridViewContentAlignment.MiddleRight;
-            column.DefaultCellStyle.Format = column.Name is "WinRate" or "CommsShare" or "FightCommsShare" ? "P1" : column.Name == "Games" ? "0" : "0.00";
+            column.DefaultCellStyle.Format = column.Name is "WinRate" or "CommsShare" or "FightCommsShare" or "KillParticipation" ? "P1" : column.Name == "Games" ? "0" : "0.00";
             column.SortMode = DataGridViewColumnSortMode.Automatic;
         }
-        string[] order = { champions ? "ChampionIcon" : "Name", "Role", "Games", "CommsShare", "FightCommsShare", "EnemyCallouts", "Tracking", "RoamCalls", "ObjectiveCalls", "EnemySummonerCallouts", "EnemyUltimateCallouts", "Callouts", "SummonerCallouts", "UltimateCallouts", "WinRate", "Kills", "Deaths", "Assists", "Kda",
+        string[] order = { champions ? "ChampionIcon" : "Name", "Role", "Games", "CommsShare", "FightCommsShare", "EnemyCallouts", "Tracking", "RoamCalls", "ObjectiveCalls", "EnemySummonerCallouts", "EnemyUltimateCallouts", "Callouts", "SummonerCallouts", "UltimateCallouts", "WinRate", "Kills", "Deaths", "Assists", "Kda", "KillParticipation", "GoldDiff10", "CsDiff10", "XpDiff10", "GoldDiff15", "CsDiff15", "XpDiff15",
             "CsPerMinute", "DamagePerMinute", "TakenPerMinute", "GoldPerMinute", "VisionPerMinute", "DamagePerMinutePerDeath", "Key" };
         for (int i = 0; i < order.Length; i++) grid.Columns[order[i]]!.DisplayIndex = i;
+        if (champions) grid.Columns["Name"]!.DisplayIndex = 1;
         grid.Columns[champions ? "ChampionIcon" : "Name"]!.Frozen = true;
         grid.RowTemplate.Height = ThemeDrawing.Px(grid, champions ? 54 : 32);
         foreach (DataGridViewRow row in grid.Rows) row.Height = grid.RowTemplate.Height;
@@ -586,6 +717,12 @@ public partial class Form1
         grid.Columns["DamagePerMinute"]!.ToolTipText = "Damage dealt to champions divided by game minutes, averaged across games.";
         grid.Columns["CsPerMinute"]!.ToolTipText = "Lane minions plus neutral minions; jungle subcategories are not added twice.";
         grid.Columns["DamagePerMinutePerDeath"]!.ToolTipText = "Average damage/min divided by average deaths, matching the sheet. Zero deaths displays —.";
+        grid.Columns["KillParticipation"]!.ToolTipText = "Average (kills + assists) / team kills per game. Games with no team kills are excluded.";
+        foreach (string metric in new[] { "GoldDiff10", "CsDiff10", "XpDiff10", "GoldDiff15", "CsDiff15", "XpDiff15" })
+        {
+            grid.Columns[metric]!.Width = 108;
+            grid.Columns[metric]!.ToolTipText = "Player minus opposing role at the named minute, averaged over available measured frames. Missing data is excluded.";
+        }
         grid.Columns["Kda"]!.ToolTipText = "(Total kills + total assists) / total deaths. Zero deaths displays —.";
         grid.Columns["WinRate"]!.ToolTipText = "Wins / games with a known result. Unknown results are excluded.";
     }
@@ -593,7 +730,7 @@ public partial class Form1
     private void ApplyAnalysisColumnVisibility(DataGridView grid, bool champions)
     {
         if (!grid.Columns.Contains("Name")) return;
-        grid.Columns["Name"]!.Visible = !champions;
+        grid.Columns["Name"]!.Visible = true;
         grid.Columns["Role"]!.Visible = !champions;
         foreach (string metric in new[] { "TakenPerMinute", "GoldPerMinute", "VisionPerMinute", "DamagePerMinutePerDeath", "Callouts", "SummonerCallouts", "UltimateCallouts", "EnemySummonerCallouts", "EnemyUltimateCallouts" })
             grid.Columns[metric]!.Visible = analysisShowAllStats;

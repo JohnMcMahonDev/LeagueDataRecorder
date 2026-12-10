@@ -22,20 +22,23 @@ namespace League_Data_Recorder
         private bool stopTimedOut;
 
         private readonly object videoTimingLock = new();
-        private const int CaptureFps = 30;
+        public VideoRenderingSettings RenderingSettings { get; set; } = new();
         private double? firstFrameReadyClockSeconds;
         private double? fileStartClockSeconds;
         private double? previousFrameClockSeconds;
 
-        // Software H.264 avoids MF_E_NOTACCEPTING on unsupported hardware encoders.
-        public bool UseHardwareEncoding { get; set; } = false;
+        // Hardware encoding reduces CPU contention with the game.
+        public bool UseHardwareEncoding { get; set; } = true;
         public double? FirstFrameReadyClockSeconds { get; private set; }
         public double? FirstFrameEndSeconds { get; private set; }
         public double? DurationSeconds { get; private set; }
         public int FrameCount { get; private set; }
+        public int LastNativeFrameNumber { get; private set; }
+        public int? FirstRecordedFrameNumber { get; private set; }
+        public int? EncodedSampleCount { get; private set; }
         public double MaximumFrameCallbackGapSeconds { get; private set; }
         public string? TimingError { get; private set; }
-        public string TimingSource => "First Recording status (before encoding), minus first MP4 presentation end";
+        public string TimingSource => "First Recording status before encoding minus first MP4 presentation end; verified against delivered frame callbacks";
 
         public double? FileStartClockSeconds
         {
@@ -62,6 +65,7 @@ namespace League_Data_Recorder
                 throw new InvalidOperationException(
                     "Video recording is already active or stopping.");
 
+            var settings = RenderingSettings.Validate();
             var options = new RecorderOptions
             {
                 SourceOptions = new SourceOptions
@@ -77,16 +81,16 @@ namespace League_Data_Recorder
 
                 VideoEncoderOptions = new VideoEncoderOptions
                 {
-                    Framerate = CaptureFps,
-                    IsFixedFramerate = true,
-                    Bitrate = 6_000_000,
+                    Framerate = settings.Framerate,
+                    IsFixedFramerate = settings.FixedFramerate,
+                    Bitrate = settings.Bitrate,
                     Encoder = new H264VideoEncoder
                     {
                         EncoderProfile = H264Profile.Main,
                         BitrateMode = H264BitrateControlMode.CBR
                     },
                     IsHardwareEncodingEnabled = UseHardwareEncoding,
-                    IsLowLatencyEnabled = false,
+                    IsLowLatencyEnabled = settings.LowLatency,
                     IsThrottlingDisabled = false,
                     IsMp4FastStartEnabled = true,
                     IsFragmentedMp4Enabled = false
@@ -95,7 +99,7 @@ namespace League_Data_Recorder
                 OutputOptions = new OutputOptions
                 {
                     RecorderMode = RecorderMode.Video,
-                    OutputFrameSize = new ScreenSize(1280, 720),
+                    OutputFrameSize = new ScreenSize(settings.Width, settings.Height),
                     Stretch = StretchMode.Uniform,
                     IsVideoFramePreviewEnabled = false
                 },
@@ -124,6 +128,9 @@ namespace League_Data_Recorder
                 FirstFrameEndSeconds = null;
                 DurationSeconds = null;
                 FrameCount = 0;
+                LastNativeFrameNumber = 0;
+                FirstRecordedFrameNumber = null;
+                EncodedSampleCount = null;
                 MaximumFrameCallbackGapSeconds = 0;
                 TimingError = null;
             }
@@ -131,10 +138,7 @@ namespace League_Data_Recorder
 
             newRecorder.OnStatusChanged += (_, e) =>
             {
-                // In ScreenRecorderLib 7.0.1 this runs immediately after OnVideoFrame,
-                // BEFORE ProcessTexture/RenderFrame for frame 1. That clock instant
-                // corresponds to the END of the first MP4 sample, not its start.
-                // Later Recording notifications (e.g. resume) must not move this anchor.
+                // The first Recording notification anchors the end of the first MP4 sample.
                 if (e.Status != RecorderStatus.Recording) return;
                 double now = MediaClock.NowSeconds;
                 lock (videoTimingLock) firstFrameReadyClockSeconds ??= now;
@@ -142,13 +146,13 @@ namespace League_Data_Recorder
 
             newRecorder.OnFrameRecorded += (_, e) =>
             {
-                // Diagnostics only. The native library uses elapsed presentation-clock
-                // durations even with IsFixedFramerate=true. Neither frameNumber / FPS
-                // nor e.Timestamp (Unix wall-clock milliseconds) is a media timestamp.
+                // Frame callbacks measure capture health; MP4 timing comes from the file.
                 double now = MediaClock.NowSeconds;
                 lock (videoTimingLock)
                 {
-                    FrameCount = Math.Max(FrameCount, e.FrameNumber);
+                    FrameCount++;
+                    FirstRecordedFrameNumber ??= e.FrameNumber;
+                    LastNativeFrameNumber = Math.Max(LastNativeFrameNumber, e.FrameNumber);
                     if (previousFrameClockSeconds is double previous)
                         MaximumFrameCallbackGapSeconds = Math.Max(MaximumFrameCallbackGapSeconds, now - previous);
                     previousFrameClockSeconds = now;
@@ -292,11 +296,14 @@ namespace League_Data_Recorder
                 lock (videoTimingLock)
                 {
                     DurationSeconds = timeline.DurationSeconds;
+                    EncodedSampleCount = timeline.SampleCount;
                     if (firstFrameReadyClockSeconds is not double first)
                         throw new InvalidDataException("The recorder did not supply its first-frame status event.");
-                    if (timeline.SampleCount != FrameCount)
-                        throw new InvalidDataException($"Video timing cannot be verified: {FrameCount} captured frames, {timeline.SampleCount} MP4 samples.");
+                    // Retain this header value for diagnostics even if frame-count
+                    // verification rejects automatic audio alignment.
                     FirstFrameEndSeconds = timeline.FirstFrameEndSeconds;
+                    if (FirstRecordedFrameNumber != 1 || timeline.SampleCount != FrameCount)
+                        throw new InvalidDataException($"Video timing cannot be verified: {FrameCount} captured frames, {timeline.SampleCount} MP4 samples.");
                     fileStartClockSeconds = first - timeline.FirstFrameEndSeconds;
                     TimingError = null;
                 }
@@ -309,7 +316,6 @@ namespace League_Data_Recorder
                 lock (videoTimingLock)
                 {
                     fileStartClockSeconds = null;
-                    FirstFrameEndSeconds = null;
                     TimingError = ex.Message;
                 }
             }

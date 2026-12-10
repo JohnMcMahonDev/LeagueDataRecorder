@@ -44,12 +44,12 @@ public partial class Form1
     }
 
     private void UpdateCommsShares(TranscriptionResult? transcript, IReadOnlyDictionary<string, string>? roles,
-        IReadOnlyDictionary<string, string> champions)
+        IReadOnlyDictionary<string, string> champions, CommsAnalysisReport? report = null)
     {
         ClearCommsShares();
         if (transcript is null) return;
         displayedShareChampions = new Dictionary<string, string>(champions);
-        SetCommsAnalysisInput(transcript, roles);
+        SetCommsAnalysisInput(transcript, roles, report);
         if (commsShareButton is not null)
         {
             commsShareButton.Enabled = true;

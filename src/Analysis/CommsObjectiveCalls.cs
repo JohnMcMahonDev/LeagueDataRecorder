@@ -10,8 +10,9 @@ internal static partial class CommsAnalysis
     internal const string ObjectiveCountingRule = "Objective calls: team instructions/proposals to contest, take, give, defend, push, prepare, deploy Herald or end, with an explicit objective or clear end-game route. Grub/Herald plans, dives and clear objective opportunities are included. Direct proposals such as 'go dragon?' are included; information questions are excluded. A concrete Smite-health instruction may use one unambiguous recently called epic objective. Negation is preserved. Same-caller repeats within 4s count once; changed instructions remain separate. Enemy reports, past counterfactuals, uncertain alternatives and bare objective/timer mentions are excluded. Counts describe calls, not their success.";
 
     // Keep the grammar explicit: a nearby objective noun alone is not a call.
-    internal const string ObjectiveActionPattern = @"\b(?:(?:go\s+)?(?:tower\s+)?div(?:e|ing)|fight(?:ing(?:ing)?)?|contest(?:ing)?|tak(?:e|ing)|start(?:ing)?|do(?:ing)?|hit(?:ting)?|burn(?:ing)?|rush(?:ing)?|secur(?:e|ing)|finish(?:ing)?|steal(?:ing)?|get(?:ting)?|giv(?:e|ing)(?:\s+up)?|conced(?:e|ing)|leav(?:e|ing)|drop(?:ping)?|deploy(?:ing)?|defend(?:ing)?|hold(?:ing)?|sav(?:e|ing)|protect(?:ing)?|push(?:ing)?|sieg(?:e|ing)|set(?:ting)?\s+up|setup|prep(?:ping)?|prepar(?:e|ing)|group(?:ing)?|rotat(?:e|ing)|go(?:ing)?|com(?:e|ing)|walk(?:ing)?|run(?:ning)?|head(?:ing)?|look(?:ing)?(?:\s+at)?|solo(?:ing)?|reset(?:ting)?|end(?:ing)?)\b|\bcan(?=\s+(?:" + ObjectiveBuildingPattern + @"))";
+    internal const string ObjectiveActionPattern = @"\b(?:(?:go\s+)?(?:tower\s+)?div(?:e|ing)|fight(?:ing(?:ing)?)?|contest(?:ing)?|tak(?:e|ing)|start(?:ing)?|do(?:ing)?|hit(?:ting)?|burn(?:ing)?|rush(?:ing)?|secur(?:e|ing)|finish(?:ing)?|steal(?:ing)?|get(?:ting)?|giv(?:e|ing)(?:\s+up)?|conced(?:e|ing)|leav(?:e|ing)|drop(?:ping)?|deploy(?:ing)?|defend(?:ing)?|hold(?:ing)?|sav(?:e|ing)|protect(?:ing)?|push(?:ing)?|sieg(?:e|ing)|set(?:ting)?\s+up|setup|prep(?:ping)?|prepar(?:e|ing)|group(?:ing)?|rotat(?:e|ing)|go(?:ing)?|com(?:e|ing)|walk(?:ing)?|run(?:ning)?|head(?:ing)?|play(?:ing)?(?=\s+for\b)|look(?:ing)?(?:\s+at)?|solo(?:ing)?|reset(?:ting)?|end(?:ing)?)\b|\bcan(?=\s+(?:" + ObjectiveBuildingPattern + @"))";
     internal const string ObjectiveEpicPattern = @"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|baron(?:\s+nashor)?|nashor|nash|rift(?:\s+herald)?|herald|void\s*grubs|grubs|atakhan)\b";
+    internal const string ObjectiveNegationPattern = @"\b(?:don\s*'?\s*t|do\s+(?:not|n\s*'?\s*t)|not(?!\s+only\b)|never|can\s*'?\s*t|cannot|can\s+not|won\s*'?\s*t|will\s+not|shouldn\s*'?\s*t|should\s+not|aren\s*'?\s*t)\b";
     private const string ObjectiveLanePattern = @"(?:top|mid|middle|bot|bottom)";
     private const string ObjectiveTierPattern = @"(?:t\s*(?:[123]|one|two|three)|tier\s*(?:[123]|one|two|three)|outer|inner|first|second|third)";
     private const string ObjectiveStructurePattern = @"(?:inhib(?:itor)?\s+(?:tower|turret)s?|nexus\s+(?:tower|turret)s?|tower[s]?|turret[s]?|inhib(?:itor)?s?|nexus|base)";
@@ -25,8 +26,8 @@ internal static partial class CommsAnalysis
         @"(?:the\s+(?:right|best)\s+(?:play|move|call|place)\s+(?:is\s+)?(?:to\s+)?)?" +
         @"(?:(?:(?:we|you)(?:\s+guys)?(?:'re|\s+are)?|i(?:'ll|'m|\s+am)?)\s+)?" +
         @"(?:(?:can|should|must|will|are|be|need\s+to|have\s+to|gotta|want\s+to|wanna|going\s+to|gonna|all|just|still|really|definitely|100\s*%|100\s+percent|to)\s+)*" +
-        @"(?:(?:don't|dont|do\s+not|not|never|can't|cannot|won't|shouldn't|aren't)\s+)?$";
-    internal const string ObjectiveBridgePattern = @"^[,\s]*(?:(?:the|a|an|our|their|this|that|these|those|next|first|second|third|one|two|three|\d+|all|both|it|them|us|for|at|on|to|with|straight|right|uh|um|around|down|up|through|before|ahead\s+of|and|then|just|now)\b[\s,]*)*$";
+        @"(?:(?:" + ObjectiveNegationPattern + @")\s+)?(?:(?:ever|just|even|actually|really|all)\s+)*$";
+    internal const string ObjectiveBridgePattern = @"^[,\s]*(?:(?:the|a|an|my|his|her|our|their|this|that|these|those|next|first|second|third|one|two|three|\d+|all|both|it|them|us|for|at|on|to|with|straight|back|right|uh|um|around|down|up|through|before|ahead\s+of|and|then|just|now)\b[\s,]*)*$";
     internal const string ObjectiveNonCallPattern = @"^\s*(?:(?:yeah|oh|okay|well)[,\s]+)*(?:can|could|should|would|why|how|what|when|where|who|is|are|was|were|if|unless|whether|maybe|perhaps)\b|^\s*(?:do|does|did)\s+(?:we|you|i|they|he|she|it)\b|\b(?:should|could|would|might)\s+have\b|\b(?:said|told)\b";
     private sealed record ObjectiveTarget(string Key, string Label, string Kind, int Index, int Length);
     private sealed record ObjectiveIntent(string Code, string Label);
@@ -83,8 +84,11 @@ internal static partial class CommsAnalysis
             if (diveable.Success && !Regex.IsMatch(text, @"\b(?:we're|we are|was|were|not|never|can't|cannot|said|told)\b", Rx))
                 AddStandalone(u, diveable.Index, "dive", "Dive target (proposed)", "Dive", "dive", true);
             if (u.Text.Contains('?') && !directProposal || Regex.IsMatch(text, ObjectiveNonCallPattern, Rx)) continue;
-            var actions = Regex.Matches(text, ObjectiveActionPattern, Rx).Cast<Match>().ToArray();
+            var actions = Regex.Matches(text, ObjectiveActionPattern, Rx).Cast<Match>()
+                .Where(a => !a.Value.Equals("do", StringComparison.OrdinalIgnoreCase) ||
+                    !Regex.IsMatch(text[(a.Index + a.Length)..], @"^\s+(?:not|n\s*'?\s*t)\b", Rx)).ToArray();
             bool previousAccepted = false;
+            bool previousNegative = false;
             for (int i = 0; i < actions.Length; i++)
             {
                 var action = actions[i];
@@ -126,9 +130,13 @@ internal static partial class CommsAnalysis
                         accepted = Regex.IsMatch(lead, ObjectiveLeadPattern, Rx);
                     }
                 }
+                bool inheritedNegative = previousAccepted && previousNegative && i > 0 &&
+                    !Regex.IsMatch(text[(actions[i - 1].Index + actions[i - 1].Length)..action.Index],
+                        @"[,;]|\b(?:but|instead|while|because|we|you|i|let's|lets)\b", Rx);
                 previousAccepted = accepted;
                 if (!accepted || Regex.IsMatch(text[(action.Index + action.Length)..end], @"\bor\b", Rx)) continue;
-                bool negative = Regex.IsMatch(lead, @"\b(?:don't|dont|do\s+not|not|never|can't|cannot|won't|shouldn't|aren't)\b", Rx);
+                bool negative = Regex.IsMatch(lead, ObjectiveNegationPattern, Rx) || inheritedNegative;
+                previousNegative = negative;
                 string code = (negative ? "avoid_" : "") + intent.Code;
                 if (intent.Code == "dive")
                 {
@@ -141,6 +149,11 @@ internal static partial class CommsAnalysis
                 int previousTargetEnd = action.Index + action.Length;
                 foreach (var target in targets.OrderBy(t => t.Index))
                 {
+                    // Going back to base is a recall. A base objective needs an attack/end
+                    // verb or an explicitly opposing base; a bare 'can base' is not a capture.
+                    if (target.Kind == "base" && (action.Value.Equals("can", StringComparison.OrdinalIgnoreCase) ||
+                        intent.Code == "setup" && !action.Value.StartsWith("look", StringComparison.OrdinalIgnoreCase)) &&
+                        !Regex.IsMatch(text[Math.Max(action.Index, target.Index - 20)..target.Index], @"\b(?:their|enemy|opposing)\s+$", Rx)) continue;
                     string bridge = target.Index >= previousTargetEnd ? text[previousTargetEnd..target.Index] : "";
                     if (!Regex.IsMatch(bridge, ObjectiveBridgePattern, Rx) || Regex.Matches(bridge, @"\b\w+\b").Count > 8) continue;
                     if (Regex.IsMatch(text[(target.Index + target.Length)..], @"^\s+(?:dive|diving|aggro|damage|range|shots?)\b", Rx)) continue;
@@ -274,8 +287,8 @@ internal static partial class CommsAnalysis
             {
                 bool incomplete = current is not null && !current.Text.Contains('?') && Regex.IsMatch(current.Text,
                     @"\b(?:fight|contest|give|take|start|do|hit|burn|rush|secure|finish|steal|get|defend|hold|save|protect|siege|push|end|set\s+up|group|rotate|go|come|look|solo|reset|drop|deploy|top|mid|bot|bottom|don't|dont|do\s+not|not)(?:\s+(?:the|a|our|their|this|that|for|at|to|through|up))*[.!]?\s*$", Rx);
-                if (incomplete && current is not null && next.Start >= current.End - .05 && next.Start - current.End <= FragmentGapSeconds && next.End - current.Start <= 12)
-                    current = new Utterance { Tokens = current.Tokens.Concat(next.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList() };
+                if (incomplete && current is not null && (!next.BlockedStart || next.BoundarySeconds < current.Start) && next.Start >= current.End - .05 && next.Start - current.End <= FragmentGapSeconds && next.End - current.Start <= 12)
+                    current = new Utterance { Tokens = current.Tokens.Concat(next.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList(), BlockedStart = current.BlockedStart, BoundarySeconds = current.BoundarySeconds };
                 else { if (current is not null) result.Add(current); current = next; }
             }
             if (current is not null) result.Add(current);
@@ -289,11 +302,11 @@ internal static partial class CommsAnalysis
             {
                 var next = ordered[i + 1];
                 bool prefix = Regex.IsMatch(current.Text, @"^\s*(?:i|we|you)(?:\s+(?:can|should|will|just|go|take|hit|look|at|the)){0,5}[.!]?\s*$", Rx);
-                if (prefix && (current.Speaker.Length == 0 || next.Speaker.Length == 0) &&
+                if (prefix && (!next.BlockedStart || next.BoundarySeconds < current.Start) && (current.Speaker.Length == 0 || next.Speaker.Length == 0) &&
                     next.Start >= current.End - .05 && next.Start - current.End <= FragmentGapSeconds && next.End - current.Start <= 12 &&
                     ObjectiveTargets(next.Text).Count > 0)
                 {
-                    current = new Utterance { Tokens = current.Tokens.Concat(next.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList() };
+                    current = new Utterance { Tokens = current.Tokens.Concat(next.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList(), BlockedStart = current.BlockedStart, BoundarySeconds = current.BoundarySeconds };
                     i++;
                 }
             }
@@ -312,7 +325,30 @@ internal static partial class CommsAnalysis
         if (Regex.IsMatch(value, @"^(?:defend|hold|sav|protect)")) return new("defend", "Defend");
         if (Regex.IsMatch(value, @"^(?:push|sieg)")) return new("push", "Push");
         if (Regex.IsMatch(value, @"^(?:set|prep|group|rotat)")) return new("setup", "Set up");
+        if (Regex.IsMatch(value, @"^play")) return new("setup", "Play for");
         return value.StartsWith("end", StringComparison.Ordinal) ? new("end", "End") : new("take", "Take");
+    }
+
+    internal static bool NegatedObjectiveMention(string text, int index, int length)
+    {
+        // An exclusion applies within its clause; a later positive plan can still start preparation.
+        string before = text[..index].Replace('’', '\'');
+        before = Regex.Replace(before, @"(?<negative>" + ObjectiveNegationPattern + @")[.!](?=\s+(?:" + ObjectiveActionPattern + @"))",
+            m => m.Groups["negative"].Value + " ", Rx);
+        var boundaries = Regex.Matches(before, @"[,;.!?]|\b(?:but|instead|however|because)\b", Rx);
+        int start = boundaries.Count == 0 ? 0 : boundaries[^1].Index + boundaries[^1].Length;
+        string clause = before[start..];
+        var negative = Regex.Matches(clause, ObjectiveNegationPattern, Rx).Cast<Match>().LastOrDefault();
+        if (negative is null)
+        {
+            string after = text[(index + length)..].Replace('’', '\'');
+            bool topicFirst = Regex.IsMatch(after, @"^[,\s]*(?:" + ObjectiveLeadPattern[1..^1] + @")(?:" + ObjectiveActionPattern + @")", Rx)
+                && Regex.IsMatch(after, @"^[,\s]*(?:(?:we|you|i|should|just)\s+)*(?:" + ObjectiveNegationPattern + @")", Rx);
+            return topicFirst || Regex.IsMatch(clause, @"\bno\s+(?:more\s+)?$", Rx);
+        }
+        string rest = clause[(negative.Index + negative.Length)..];
+        if (Regex.IsMatch(rest, @"\b(?:and|then)\s+(?:we|you|i|let's|lets)\b", Rx)) return false;
+        return string.IsNullOrWhiteSpace(rest) || Regex.IsMatch(rest, ObjectiveActionPattern, Rx);
     }
 
     private static List<ObjectiveTarget> ObjectiveTargets(string text)

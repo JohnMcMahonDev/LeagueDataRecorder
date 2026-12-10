@@ -29,6 +29,8 @@ internal sealed class AppPreferences
     public string EnemyTeam { get; set; } = "Enemies";
     public string GameType { get; set; } = "Scrim";
     public bool RecordVideo { get; set; } = true;
+    public bool UseHardwareVideoEncoding { get; set; } = true;
+    public VideoRenderingSettings Rendering { get; set; } = new();
     public bool RecordAudio { get; set; } = true;
     public bool SaveReplay { get; set; } = true;
     public bool SaveRawData { get; set; } = true;
@@ -43,17 +45,22 @@ internal sealed class VideoPlayerPreferences
     public bool Muted { get; set; }
     public bool Captions { get; set; } = true;
     public int PreviewCommsVersion { get; set; }
-    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "gold", "outlook"];
+    public int TimelineFeaturesVersion { get; set; }
+    public bool TimelinesVisible { get; set; }
+    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"];
     internal void Validate()
     {
+        if (TimelineFeaturesVersion < 1)
+            Timelines = (Timelines ?? []).Concat(new[] { "preparation", "lanes" }).Distinct().ToArray();
+        TimelineFeaturesVersion = 1;
         // Migrate caption defaults once; preserve subsequent user choices.
         if (PreviewCommsVersion < 1) Captions = true;
         PreviewCommsVersion = 1;
         if (!new[] { .5, .75, 1, 1.25, 1.5, 2 }.Contains(Rate)) Rate = 1;
         Volume = double.IsFinite(Volume) ? Math.Clamp(Volume, 0, 1) : .8;
-        Timelines = (Timelines ?? ["fights", "calls", "objectives", "gold", "outlook"])
+        Timelines = (Timelines ?? ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"])
             .Select(t => t == "valence" ? "outlook" : t)
-            .Where(t => new[] { "fights", "calls", "objectives", "gold", "outlook" }.Contains(t)).Distinct().ToArray();
+            .Where(t => new[] { "fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook" }.Contains(t)).Distinct().ToArray();
     }
 }
 

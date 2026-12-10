@@ -821,7 +821,9 @@ internal sealed class LeagueMatchVocabulary
             ),
             Math.Max(0, remaining - 140)
         );
-        AddSection(" Common: ", CommonTerms, Math.Min(115, maxCharacters - prompt.Length));
+        // Put acoustically distinctive short call/camp names ahead of generic English.
+        string[] recognitionTerms = ["MIA", "Krugs", "Gromp", "raptors", "grubs", "scuttle", "pathing", "prio", "tp", "flash", "ult"];
+        AddSection(" Common: ", recognitionTerms.Concat(CommonTerms), Math.Min(155, maxCharacters - prompt.Length));
         AddSection(
             " Spells: ",
             SummonerSpells.Select(s => s.Name == "Teleport" ? Format(s, 1) : s.Name),

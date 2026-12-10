@@ -27,6 +27,7 @@ public partial class Form1
             ChampionPortrait = VideoPortrait,
         };
         videoReview.Log += AppendToLog;
+        Deactivate += PauseBackgroundVideoReview;
         videoReview.FullScreenRequested += async (_, _) => await ToggleVideoReviewWindowAsync();
         previewPanel.Controls.Add(videoReview);
         videoReview.BringToFront();
@@ -60,9 +61,14 @@ public partial class Form1
         {
             bool available = await Task.Run(() => MatchTimelineStore.EnsureAsync(_leagueClientApi, path, id,
                 LogMatchHistory, cts.Token), cts.Token);
+            if (!IsDisposed && !Disposing) RefreshRecordingPatch(path);
             if (available) await mediaReady;
             if (available && request == previewRequestId && !IsDisposed && !Disposing && videoReview is not null)
-                await videoReview.RefreshGoldAsync(path);
+            {
+                await videoReview.RefreshTimelinesAsync(path);
+                if (commsRoleContext is { } context && context.GamePath == path)
+                    await UpdatePreparationPreviewAsync(path, context.Transcript, commsRequestId);
+            }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException)
@@ -70,10 +76,36 @@ public partial class Form1
         finally { if (ReferenceEquals(matchHistoryLoad, cts)) matchHistoryLoad = null; }
     }
 
+    private async Task RetryMatchTimelineForProcessingAsync(string path, CancellationToken token = default)
+    {
+        string name = Path.GetFileName(path);
+        if (!name.StartsWith("Game_", StringComparison.OrdinalIgnoreCase) || !long.TryParse(name[5..], out long id) || id <= 0)
+        {
+            LogMatchHistory("Match timeline: the recording filename has no readable game ID.");
+            return;
+        }
+        try
+        {
+            // Processing is an explicit retry, independent of selection's request
+            // and cooldown. A failed refresh leaves existing validated files intact.
+            await Task.Run(() => MatchTimelineStore.EnsureAsync(_leagueClientApi, path, id,
+                LogMatchHistory, token, forceRefresh: true), token);
+            token.ThrowIfCancellationRequested();
+            if (!IsDisposed && !Disposing) RefreshRecordingPatch(path);
+            if (!IsDisposed && !Disposing && videoReview is not null)
+                await videoReview.RefreshTimelinesAsync(path);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
+            InvalidOperationException or JsonException or ArgumentException)
+        { LogMatchHistory("Match timeline refresh: " + ex.Message); }
+    }
+
     private async Task UpdateVideoCommsAsync(string gamePath, TranscriptionResult? transcript,
         IReadOnlyDictionary<string, string>? roles, int request)
     {
         if (videoReview is null) return;
+        var settings = transcriptionSettings;
         var champions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (transcript is not null)
         {
@@ -85,24 +117,50 @@ public partial class Form1
             { AppendToLog("Could not read video comms champion context: " + ex.Message); }
         }
         if (request != commsRequestId || IsDisposed || Disposing) return;
-        var objectiveCalls = transcript is null ? new List<CommsAnalysisFinding>() : await Task.Run(() =>
-            CommsAnalysis.DetectObjectiveCalls(transcript.Words ?? [], roles ?? new Dictionary<string, string>()));
+        var callFindings = new List<CommsAnalysisFinding>();
+        CommsAnalysisReport? report = null;
+        if (transcript is not null)
+        {
+            try
+            {
+                report = await Task.Run(() => CommsAnalysisCache.GetAsync(gamePath, GetTranscriptOutputPath(gamePath),
+                    () => ReadTranscriptAsync(gamePath), settings.CallDetectionEnabled, settings.Emotion.Enabled));
+                callFindings = report?.Findings ?? [];
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException)
+            {
+                AppendToLog("Could not load spell/tracking call context: " + ex.Message);
+                if (settings.CallDetectionEnabled)
+                    callFindings = await Task.Run(() => CommsAnalysis.DetectObjectiveCalls(
+                        transcript.Words ?? [], roles ?? new Dictionary<string, string>()));
+            }
+        }
         if (request != commsRequestId || IsDisposed || Disposing) return;
         champions = champions.ToDictionary(p => p.Key, p => AnalysisChampionDisplayName(p.Value), StringComparer.OrdinalIgnoreCase);
         var captions = VideoCommsTimeline.Build(transcript, roles, champions, VideoPortrait);
-        var tone = await Task.Run(() => VideoCommsTone.Read(gamePath, transcript, roles));
+        var tone = settings.Emotion.Enabled
+            ? report?.Outlook is { } outlook ? VideoCommsTone.FromReport(outlook)
+                : await Task.Run(() => VideoCommsTone.Read(gamePath, transcript, roles))
+            : new VideoCommsTone([], "Outlook inference is disabled in Settings → Analysis.");
         if (request != commsRequestId || IsDisposed || Disposing) return;
         string status = transcript is null ? "No transcript yet. Select Transcribe to add comms." :
             captions.Count == 0 ? "This transcript has no timed speech to display." : "";
-        var calls = objectiveCalls.Select(f =>
-        {
-            string champion = f.Role is not ("unknown" or "overlap") && champions.TryGetValue(f.Role, out var c) ? c : "";
-            return new VideoObjectiveCue(f.Id, f.AudioSeconds, f.AudioEndSeconds ?? f.AudioSeconds, f.Subject, f.Role,
-                f.Role is "unknown" or "overlap" ? CommsRoleName(f.Role) : TranscribeAudio.FormatSpeakerLabel(f.SpeakerId, roles),
-                champion, champion.Length > 0 ? VideoPortrait(champion) : null, f.SpeakerId);
-        }).ToArray();
+        var calls = VideoCallTimeline.Build(callFindings, roles, champions, VideoPortrait);
         videoReview.SetComms(gamePath, captions, status, transcript?.AudioTimelineShiftSeconds ?? 0, calls, tone);
-        UpdateCommsShares(transcript, roles, champions);
+        if (report is not null) videoReview.SetPreparation(gamePath, report.Preparation);
+        else await UpdatePreparationPreviewAsync(gamePath, transcript, request);
+        if (request != commsRequestId || IsDisposed || Disposing) return;
+        UpdateCommsShares(transcript, roles, champions, report);
+    }
+
+    private async Task UpdatePreparationPreviewAsync(string path, TranscriptionResult? transcript, int request)
+    {
+        var preparation = transcript is not null && transcriptionSettings.CallDetectionEnabled
+            ? await Task.Run(() => ObjectivePreparation.Analyze(path, transcript,
+                CommsAnalysis.AudioToGameOffset(path, transcript, new CommsAnalysisReport())))
+            : new ObjectivePreparationReport([], "Transcribe this recording and enable call detection to find preparation windows.");
+        if (request != commsRequestId || IsDisposed || Disposing) return;
+        videoReview?.SetPreparation(path, preparation);
     }
 
     private string? VideoPortrait(string champion)
@@ -146,6 +204,7 @@ public partial class Form1
             BackColor = Color.Black, KeyPreview = true,
         };
         videoReviewWindow = window;
+        window.Deactivate += PauseBackgroundVideoReview;
         bool allowWindowClose = false;
         window.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { e.Handled = e.SuppressKeyPress = true; window.Close(); } };
         window.FormClosing += async (_, e) =>

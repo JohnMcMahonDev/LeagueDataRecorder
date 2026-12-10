@@ -13,19 +13,20 @@ internal sealed record VideoGoldTimeline(IReadOnlyList<VideoGoldCue> Samples, st
             if (!File.Exists(timingPath)) return new([], "Gold history needs saved capture timing.");
             var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(timingPath),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            double? videoOrigin = MediaTimelineOrigins.Video(timing);
-            if (timing?.GameStartClockSeconds is not double game || videoOrigin is not double video || !double.IsFinite(game - video))
-                return new([], "Gold positions are unavailable because capture timing is incomplete.");
+            if (!MediaTimelineOrigins.TryGameToVideoShift(timing, gamePath, out double shift, out string timingNote))
+                return new([], "Gold positions are unavailable: " + timingNote);
+            VideoGoldTimeline WithTiming(VideoGoldTimeline result) => timingNote.Length == 0 || result.Samples.Count == 0
+                ? result : result with { Status = result.Status + " " + timingNote };
             using var post = Optional(gamePath + "_ParsedPostGameData.json");
             using var details = Optional(MatchTimelineStore.DetailsPath(gamePath));
             using var timeline = Optional(MatchTimelineStore.TimelinePath(gamePath));
             int? ally = VideoFightTimeline.FindAllyTeam(post?.RootElement ?? default);
-            var history = MatchGoldHistory.Build(timeline?.RootElement ?? default, details?.RootElement ?? default, post?.RootElement ?? default, game - video, ally);
-            if (history.Samples.Count > 0) return history;
+            var history = MatchGoldHistory.Build(timeline?.RootElement ?? default, details?.RootElement ?? default, post?.RootElement ?? default, shift, ally);
+            if (history.Samples.Count > 0) return WithTiming(history);
             // Some saved/imported post-game responses already include a timeline.
             var embedded = MatchGoldHistory.Get(post?.RootElement ?? default, "timeline");
-            history = MatchGoldHistory.Build(embedded, details?.RootElement ?? default, post?.RootElement ?? default, game - video, ally);
-            if (history.Samples.Count > 0) return history;
+            history = MatchGoldHistory.Build(embedded, details?.RootElement ?? default, post?.RootElement ?? default, shift, ally);
+            if (history.Samples.Count > 0) return WithTiming(history);
             using var raw = Optional(gamePath + "_PostGameData.json");
             var source = raw?.RootElement ?? default;
             using var expanded = MatchGoldHistory.Get(source, "postGameData") is var payload && payload.ValueKind == JsonValueKind.String
@@ -33,10 +34,10 @@ internal sealed record VideoGoldTimeline(IReadOnlyList<VideoGoldCue> Samples, st
             source = expanded?.RootElement ?? source;
             embedded = MatchGoldHistory.Get(source, "timeline");
             if (embedded.ValueKind == JsonValueKind.Undefined) embedded = source;
-            history = MatchGoldHistory.Build(embedded, details?.RootElement ?? default, source, game - video, ally);
-            if (history.Samples.Count > 0) return history;
+            history = MatchGoldHistory.Build(embedded, details?.RootElement ?? default, source, shift, ally);
+            if (history.Samples.Count > 0) return WithTiming(history);
             using var live = Optional(livePath);
-            return Build(live?.RootElement ?? default, game - video, ally);
+            return WithTiming(Build(live?.RootElement ?? default, shift, ally));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         { return new([], "Team gold history could not be read from the saved game data."); }

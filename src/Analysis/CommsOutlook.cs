@@ -1,10 +1,10 @@
 namespace League_Data_Recorder;
 
-internal sealed record CommsOutlookWindow(double Start, double End, double Vibe, double SpeechSeconds);
 internal sealed record CommsOutlookReport(IReadOnlyList<CommsOutlookWindow> Windows, double? TeamVibe, string Status,
-    double AudioTimelineShiftSeconds = 0, string SpeechFingerprint = "", int WindowSeconds = 20)
+    double AudioTimelineShiftSeconds = 0, string SpeechFingerprint = "", int WindowSeconds = 20, double DurationSeconds = 0)
 {
-    public int Version { get; init; } = 3;
+    public int Version { get; init; } = 4;
+    public int SmoothingSeconds { get; init; } = CommsOutlookSmoothing.WindowSeconds;
 }
 
 internal static class CommsOutlook
@@ -34,10 +34,10 @@ internal static class CommsOutlook
             .OrderBy(w => w.Start)
             .Select(w => new CommsOutlookWindow(w.Start, w.End, w.Valence, w.SpeechSeconds)).ToArray();
         double weight = windows.Sum(w => w.End - w.Start);
-        return new(windows, weight > 0 ? windows.Sum(w => w.Vibe * (w.End - w.Start)) / weight : null,
-            windows.Length > 0 ? $"Estimated team vocal outlook, 0–100. Uses {report.WindowSeconds}-second rolling audio context, updated every {CommsEmotionReport.StepSeconds} seconds. All recorded comms voices contribute, including coach, unknown and overlapping speech. Silent five-second windows are blank; smoothing only connects adjacent measured windows. No per-speaker scores are stored."
+        return new(CommsOutlookSmoothing.Smooth(windows), weight > 0 ? windows.Sum(w => w.Vibe * (w.End - w.Start)) / weight : null,
+            windows.Length > 0 ? $"Estimated team vocal outlook, 0–100. The graph averages measured scores over the preceding {CommsOutlookSmoothing.WindowSeconds} seconds, updated every {CommsEmotionReport.StepSeconds} seconds. Each score uses {report.WindowSeconds}-second audio context. All recorded comms voices contribute, including coach, unknown and overlapping speech. Silence displays at the neutral midpoint (50) and is excluded from the average. No per-speaker scores are stored."
                 : "No speech with sufficient audio was available for team Outlook. Select Transcribe to retry.",
-            report.AudioTimelineShiftSeconds, report.SpeechFingerprint, report.WindowSeconds);
+            report.AudioTimelineShiftSeconds, report.SpeechFingerprint, report.WindowSeconds, report.DurationSeconds);
     }
 
     internal static CommsOutlookReport Empty(string status) => new([], null, status);

@@ -133,8 +133,6 @@ namespace League_Data_Recorder
         private DarkComboBox transcriptionDeviceCombo;
         private Label whisper2Caption;
         private Label accelerationStatusLabel;
-        private Label whisper3Caption;
-        private Label whisperTestLabel;
         private Label whisper4Caption;
         private Label whisperJobLabel;
         private DarkSurface nemoDevicePanel;
@@ -144,8 +142,6 @@ namespace League_Data_Recorder
         private DarkComboBox nemoDeviceCombo;
         private Label nemo2Caption;
         private Label nemoStatusLabel;
-        private Label nemo3Caption;
-        private Label nemoTestLabel;
         private Label nemo4Caption;
         private Label nemoJobLabel;
         private TableLayoutPanel devicesFooterLayout;
@@ -301,8 +297,6 @@ namespace League_Data_Recorder
             transcriptionDeviceCombo = new DarkComboBox();
             whisper2Caption = new Label();
             accelerationStatusLabel = new Label();
-            whisper3Caption = new Label();
-            whisperTestLabel = new Label();
             whisper4Caption = new Label();
             whisperJobLabel = new Label();
             nemoDevicePanel = new DarkSurface();
@@ -312,8 +306,6 @@ namespace League_Data_Recorder
             nemoDeviceCombo = new DarkComboBox();
             nemo2Caption = new Label();
             nemoStatusLabel = new Label();
-            nemo3Caption = new Label();
-            nemoTestLabel = new Label();
             nemo4Caption = new Label();
             nemoJobLabel = new Label();
             devicesFooterLayout = new TableLayoutPanel();
@@ -496,7 +488,7 @@ namespace League_Data_Recorder
             recordingNavButton.Name = "recordingNavButton";
             recordingNavButton.Dock = DockStyle.Fill;
             recordingNavButton.Margin = new Padding(0, 0, 8, 2);
-            recordingNavButton.Text = "Recording";
+            recordingNavButton.Text = "Home";
             recordingNavButton.AccessibleName = "Recording";
             recordingNavButton.FlatStyle = FlatStyle.Flat;
             recordingNavButton.BackColor = Color.FromArgb(34, 40, 51);
@@ -530,8 +522,8 @@ namespace League_Data_Recorder
             analysisNavButton.Name = "analysisNavButton";
             analysisNavButton.Dock = DockStyle.Fill;
             analysisNavButton.Margin = new Padding(0, 0, 8, 2);
-            analysisNavButton.Text = "Analysis";
-            analysisNavButton.AccessibleName = "Analysis";
+            analysisNavButton.Text = "Stats";
+            analysisNavButton.AccessibleName = "Stats";
             analysisNavButton.FlatStyle = FlatStyle.Flat;
             analysisNavButton.BackColor = Color.FromArgb(34, 40, 51);
             analysisNavButton.ForeColor = Color.FromArgb(227, 232, 241);
@@ -600,7 +592,7 @@ namespace League_Data_Recorder
             analysisPageTab.Name = "analysisPageTab";
             analysisPageTab.Dock = DockStyle.Fill;
             analysisPageTab.Margin = new Padding(0);
-            analysisPageTab.Text = "Analysis";
+            analysisPageTab.Text = "Stats";
             analysisPageTab.BackColor = Color.FromArgb(18, 21, 27);
             analysisPageTab.Padding = new Padding(0);
             analysisPageTab.Size = new Size(1292, 704);
@@ -979,8 +971,8 @@ namespace League_Data_Recorder
             startRecordingButton.Name = "startRecordingButton";
             startRecordingButton.Dock = DockStyle.Fill;
             startRecordingButton.Margin = new Padding(0, 0, 8, 2);
-            startRecordingButton.Text = "Start recording";
-            startRecordingButton.AccessibleName = "Start recording";
+            startRecordingButton.Text = "Start auto-recording";
+            startRecordingButton.AccessibleName = "Start automatic game recording";
             startRecordingButton.FlatStyle = FlatStyle.Flat;
             startRecordingButton.BackColor = Color.FromArgb(54, 101, 170);
             startRecordingButton.ForeColor = Color.FromArgb(227, 232, 241);
@@ -1893,7 +1885,7 @@ namespace League_Data_Recorder
             devicesSubtitle.Name = "devicesSubtitle";
             devicesSubtitle.Dock = DockStyle.Fill;
             devicesSubtitle.Margin = new Padding(0);
-            devicesSubtitle.Text = "Set each model's device preference, then run a model test to verify its backend.";
+            devicesSubtitle.Text = "Choose the device used for speech recognition and speaker identification.";
             devicesSubtitle.AutoEllipsis = true;
             devicesSubtitle.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
             devicesSubtitle.ForeColor = Color.FromArgb(157, 169, 188);
@@ -1914,7 +1906,7 @@ namespace League_Data_Recorder
             whisperDeviceLayout.Dock = DockStyle.Fill;
             whisperDeviceLayout.Margin = new Padding(0);
             whisperDeviceLayout.ColumnCount = 3;
-            whisperDeviceLayout.RowCount = 5;
+            whisperDeviceLayout.RowCount = 4;
             whisperDeviceLayout.GrowStyle = TableLayoutPanelGrowStyle.FixedSize;
             whisperDeviceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 146F));
             whisperDeviceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -1923,18 +1915,14 @@ namespace League_Data_Recorder
             whisperDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
             whisperDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
             whisperDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-            whisperDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
             whisperDeviceLayout.Controls.Add(whisperDeviceTitle, 0, 0);
             whisperDeviceLayout.Controls.Add(whisperPurpose, 1, 0);
             whisperDeviceLayout.Controls.Add(transcriptionDeviceCombo, 2, 0);
             whisperDeviceLayout.Controls.Add(whisper2Caption, 0, 2);
             whisperDeviceLayout.Controls.Add(accelerationStatusLabel, 1, 2);
             whisperDeviceLayout.SetColumnSpan(accelerationStatusLabel, 2);
-            whisperDeviceLayout.Controls.Add(whisper3Caption, 0, 3);
-            whisperDeviceLayout.Controls.Add(whisperTestLabel, 1, 3);
-            whisperDeviceLayout.SetColumnSpan(whisperTestLabel, 2);
-            whisperDeviceLayout.Controls.Add(whisper4Caption, 0, 4);
-            whisperDeviceLayout.Controls.Add(whisperJobLabel, 1, 4);
+            whisperDeviceLayout.Controls.Add(whisper4Caption, 0, 3);
+            whisperDeviceLayout.Controls.Add(whisperJobLabel, 1, 3);
             whisperDeviceLayout.SetColumnSpan(whisperJobLabel, 2);
             //
             // whisperDeviceTitle
@@ -1994,28 +1982,6 @@ namespace League_Data_Recorder
             accelerationStatusLabel.ForeColor = Color.FromArgb(157, 169, 188);
             accelerationStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
             //
-            // whisper3Caption
-            //
-            whisper3Caption.Name = "whisper3Caption";
-            whisper3Caption.Dock = DockStyle.Fill;
-            whisper3Caption.Margin = new Padding(0);
-            whisper3Caption.Text = "Last model test";
-            whisper3Caption.AutoEllipsis = true;
-            whisper3Caption.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
-            whisper3Caption.ForeColor = Color.FromArgb(157, 169, 188);
-            whisper3Caption.TextAlign = ContentAlignment.MiddleLeft;
-            //
-            // whisperTestLabel
-            //
-            whisperTestLabel.Name = "whisperTestLabel";
-            whisperTestLabel.Dock = DockStyle.Fill;
-            whisperTestLabel.Margin = new Padding(0);
-            whisperTestLabel.Text = "Not tested in this session";
-            whisperTestLabel.AutoEllipsis = true;
-            whisperTestLabel.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
-            whisperTestLabel.ForeColor = Color.FromArgb(157, 169, 188);
-            whisperTestLabel.TextAlign = ContentAlignment.MiddleLeft;
-            //
             // whisper4Caption
             //
             whisper4Caption.Name = "whisper4Caption";
@@ -2053,7 +2019,7 @@ namespace League_Data_Recorder
             nemoDeviceLayout.Dock = DockStyle.Fill;
             nemoDeviceLayout.Margin = new Padding(0);
             nemoDeviceLayout.ColumnCount = 3;
-            nemoDeviceLayout.RowCount = 5;
+            nemoDeviceLayout.RowCount = 4;
             nemoDeviceLayout.GrowStyle = TableLayoutPanelGrowStyle.FixedSize;
             nemoDeviceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 146F));
             nemoDeviceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -2062,18 +2028,14 @@ namespace League_Data_Recorder
             nemoDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
             nemoDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
             nemoDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-            nemoDeviceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
             nemoDeviceLayout.Controls.Add(nemoDeviceTitle, 0, 0);
             nemoDeviceLayout.Controls.Add(nemoPurpose, 1, 0);
             nemoDeviceLayout.Controls.Add(nemoDeviceCombo, 2, 0);
             nemoDeviceLayout.Controls.Add(nemo2Caption, 0, 2);
             nemoDeviceLayout.Controls.Add(nemoStatusLabel, 1, 2);
             nemoDeviceLayout.SetColumnSpan(nemoStatusLabel, 2);
-            nemoDeviceLayout.Controls.Add(nemo3Caption, 0, 3);
-            nemoDeviceLayout.Controls.Add(nemoTestLabel, 1, 3);
-            nemoDeviceLayout.SetColumnSpan(nemoTestLabel, 2);
-            nemoDeviceLayout.Controls.Add(nemo4Caption, 0, 4);
-            nemoDeviceLayout.Controls.Add(nemoJobLabel, 1, 4);
+            nemoDeviceLayout.Controls.Add(nemo4Caption, 0, 3);
+            nemoDeviceLayout.Controls.Add(nemoJobLabel, 1, 3);
             nemoDeviceLayout.SetColumnSpan(nemoJobLabel, 2);
             //
             // nemoDeviceTitle
@@ -2132,28 +2094,6 @@ namespace League_Data_Recorder
             nemoStatusLabel.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
             nemoStatusLabel.ForeColor = Color.FromArgb(157, 169, 188);
             nemoStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            //
-            // nemo3Caption
-            //
-            nemo3Caption.Name = "nemo3Caption";
-            nemo3Caption.Dock = DockStyle.Fill;
-            nemo3Caption.Margin = new Padding(0);
-            nemo3Caption.Text = "Last model test";
-            nemo3Caption.AutoEllipsis = true;
-            nemo3Caption.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
-            nemo3Caption.ForeColor = Color.FromArgb(157, 169, 188);
-            nemo3Caption.TextAlign = ContentAlignment.MiddleLeft;
-            //
-            // nemoTestLabel
-            //
-            nemoTestLabel.Name = "nemoTestLabel";
-            nemoTestLabel.Dock = DockStyle.Fill;
-            nemoTestLabel.Margin = new Padding(0);
-            nemoTestLabel.Text = "Not tested in this session";
-            nemoTestLabel.AutoEllipsis = true;
-            nemoTestLabel.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
-            nemoTestLabel.ForeColor = Color.FromArgb(157, 169, 188);
-            nemoTestLabel.TextAlign = ContentAlignment.MiddleLeft;
             //
             // nemo4Caption
             //

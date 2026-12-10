@@ -44,6 +44,7 @@ public partial class Form1 : Form
     private bool stoppingSession;
 
     private bool videoAttempted;
+    private bool softwareVideoFallback;
     private string? currentVideoPath;
 
     private bool savingSession;
@@ -75,6 +76,7 @@ public partial class Form1 : Form
         InitializeVideoReview();
         InitializeReplayAudio();
         InitializeGameSharing();
+        InitializeRecordingBookmarks();
         AppTheme.Apply(this);
     }
 
@@ -107,13 +109,13 @@ public partial class Form1 : Form
     private void ApplySettings()
     {
         LoadAppPreferences();
-        if (string.IsNullOrWhiteSpace(folderTextBox.Text) && recordingWorkspace != null)
-            recordingWorkspace.SelectedTab = recordingSetupPage;
+        if (string.IsNullOrWhiteSpace(folderTextBox.Text)) folderTextBox.Focus();
     }
 
     private async Task UpdateChampionData()
     {
         string catalogPath = await LeagueClientApi.CacheLatestChampionDataAsync();
+        if (!IsDisposed && !Disposing) UpdateKnownPatch(catalogPath);
         string icons = await LeagueClientApi.CacheChampionIconsAsync(catalogPath);
         if (!IsDisposed && !Disposing) SetAnalysisChampionIconSource(catalogPath, icons);
     }
@@ -140,7 +142,7 @@ public partial class Form1 : Form
 
     private async void startRecordingButton_Click(object? sender, EventArgs e)
     {
-        // Must be outside try/finally.
+        // Ignore duplicate starts before taking ownership of session state.
         if (startingSession || stoppingSession || savingSession || recordingSession)
         {
             return;
@@ -237,7 +239,7 @@ public partial class Form1 : Form
         UpdateStatusLabel();
         UpdateGamesRecorded();
 
-        AppendToLog("Beginning recording.");
+        AppendToLog("Auto-recording enabled. Waiting for League games; each game starts and stops capture automatically.");
 
         recordingTask = BeginRecording(recordingCTS.Token);
     }
@@ -251,8 +253,8 @@ public partial class Form1 : Form
             recordingSession
             && MessageBox.Show(
                 this,
-                "Stop the current recording session?",
-                "Stop Recording",
+                "Disable automatic game recording and save this session?",
+                "Disable auto-recording",
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2
@@ -515,26 +517,62 @@ public partial class Form1 : Form
             string videoPath = Path.Combine(recordingDir, $"Current_Game_Video_{Guid.NewGuid():N}.mp4");
             currentVideoPath = videoPath;
 
+            _recordApplicationVideo.UseHardwareEncoding = hardwareVideoCheckbox.Checked && !softwareVideoFallback;
+            _recordApplicationVideo.RenderingSettings = ReadVideoRenderingSettings();
+            videoReview?.Pause();
             _recordApplicationVideo.StartVideoRecording(gameWindow, videoPath);
 
-            _ = ObserveVideoResultAsync(_recordApplicationVideo.Completion!);
+            _ = ObserveVideoResultAsync(_recordApplicationVideo.Completion!, currentGameData,
+                _recordApplicationVideo.UseHardwareEncoding, videoPath);
 
-            AppendToLog("Video capture requested (software H.264 encoding).");
+            var rendering = _recordApplicationVideo.RenderingSettings;
+            AppendToLog($"Video capture requested ({rendering.Height}p, up to {rendering.Framerate} fps, {rendering.Bitrate / 1_000_000d:0.#} Mbps, " +
+                $"{(_recordApplicationVideo.UseHardwareEncoding ? "hardware" : "software")} H.264 encoding).");
         }
         catch (Exception ex)
         {
             AppendToLog($"Could not start video: {ex.Message}");
-            // Keep the attempt recorded: a persistent encoder error must not
+            if (_recordApplicationVideo.Completion is { } failed)
+                _ = ObserveVideoResultAsync(failed, currentGameData,
+                    _recordApplicationVideo.UseHardwareEncoding, currentVideoPath!);
+            // Keep software failures recorded so a persistent error cannot
             // create a new recorder on every poll. Audio/game capture continues.
         }
     }
 
-    private async Task ObserveVideoResultAsync(Task<(string? FilePath, string? Error)> completion)
+    private async Task ObserveVideoResultAsync(Task<(string? FilePath, string? Error)> completion,
+        GameData recordingGame, bool hardwareEncoding, string videoPath)
     {
         var result = await completion;
+        if (IsDisposed || Disposing || result.Error is null) return;
+        AppendToLog($"Video recording failed: {result.Error}");
+        if (hardwareEncoding && _recordApplicationVideo.FrameCount > 0 && ReferenceEquals(currentGameData, recordingGame))
+            AppendToLog("Hardware video encoding stopped after recording began. Try CPU compatibility in Settings → Rendering for the next recording.");
 
-        if (!IsDisposed && !Disposing && result.Error != null)
-            AppendToLog($"Video recording failed: {result.Error}");
+        // Retry only a hardware startup failure. Restarting after frames were
+        // recorded would discard gameplay and silently change the file origin.
+        if (!hardwareEncoding || _recordApplicationVideo.FrameCount != 0 ||
+            !ReferenceEquals(currentGameData, recordingGame) ||
+            !ReferenceEquals(_recordApplicationVideo.Completion, completion) ||
+            !recordingSession || stoppingSession) return;
+        try
+        {
+            await _recordApplicationVideo.StopVideoRecordingAsync();
+        }
+        catch (InvalidOperationException) { } // The already reported encoder failure; cleanup completed.
+        catch (Exception ex)
+        {
+            AppendToLog("Could not clean up hardware video capture: " + ex.Message);
+            return;
+        }
+        if (IsDisposed || Disposing || !ReferenceEquals(currentGameData, recordingGame) ||
+            !recordingSession || stoppingSession || phaseState == PhaseState.PostGame ||
+            recordingGame.mediaTiming.GameEndClockSeconds is not null) return;
+        RecordingFileCleanup.TryDelete(videoPath, AppendToLog);
+        if (string.Equals(currentVideoPath, videoPath, StringComparison.OrdinalIgnoreCase)) currentVideoPath = null;
+        softwareVideoFallback = true;
+        videoAttempted = false; // Next game poll retries once using a fresh path.
+        AppendToLog("Hardware video encoding could not start; retrying with software on the next game poll.");
     }
 
     private async Task FinishRecordingAudio()
@@ -968,6 +1006,7 @@ public partial class Form1 : Form
     private async Task BeginGame()
     {
         videoAttempted = false;
+        softwareVideoFallback = false;
 
         AppendToLog("Game Beginning");
 
@@ -1013,9 +1052,20 @@ public partial class Form1 : Form
             timing.VideoFirstFrameEndSeconds = _recordApplicationVideo.FirstFrameEndSeconds;
             timing.VideoDurationSeconds = _recordApplicationVideo.DurationSeconds;
             timing.VideoFrameCount = _recordApplicationVideo.FrameCount;
+            timing.VideoEncodedSampleCount = _recordApplicationVideo.EncodedSampleCount;
+            timing.VideoFirstRecordedFrameNumber = _recordApplicationVideo.FirstRecordedFrameNumber;
+            timing.VideoLastNativeFrameNumber = _recordApplicationVideo.LastNativeFrameNumber;
+            timing.VideoEncodingMode = _recordApplicationVideo.UseHardwareEncoding ? "Hardware requested" : "Software";
             timing.VideoMaximumFrameCallbackGapSeconds = _recordApplicationVideo.MaximumFrameCallbackGapSeconds;
             if (timing.VideoTimingError != null)
                 AppendToLog("Video capture/timing unavailable: " + timing.VideoTimingError);
+            string timingGamePath = currentGameData.gameId is long timingGameId
+                ? GetGamePath(timingGameId) : "";
+            if (MediaTimelineOrigins.TryGameToVideoShift(timing, timingGamePath,
+                out double shift, out string timelineNote))
+                AppendToLog($"Game-to-video timeline offset: {shift:F3}s. " + timelineNote);
+            else
+                AppendToLog("Video timeline positions unavailable: " + timelineNote);
             if (timing.VideoMaximumFrameCallbackGapSeconds > 0.5)
                 AppendToLog($"Video capture had a {timing.VideoMaximumFrameCallbackGapSeconds:F2}s frame delivery gap (details in MediaTiming.json).");
         }
@@ -1123,7 +1173,7 @@ public partial class Form1 : Form
                 PhaseState.ChampionSelect => "Champion select",
                 PhaseState.Game => "Match in progress",
                 PhaseState.PostGame => "Saving match…",
-                _ => "Waiting for draft",
+                _ => "Auto-recording enabled · waiting for a game",
             };
             statusLabel.ForeColor = SuccessText;
             return;
@@ -1154,6 +1204,7 @@ public partial class Form1 : Form
             return;
         }
 
+        AppDiagnostics.Record(message);
         liveDataLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
 
         liveDataLog.ScrollToCaret();
@@ -1393,7 +1444,7 @@ public partial class Form1 : Form
             : stoppingSession ? "Stopping…"
             : startingSession && !recordingSession ? "Cancel Start"
             : !recordingSession && currentSessionData != null ? "Retry Save"
-            : "Stop Recording";
+            : "Disable auto-recording";
 
         UpdateStatusLabel();
         UpdateHistoryActions();

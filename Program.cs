@@ -23,13 +23,6 @@ namespace League_Data_Recorder
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void Run(string[] args)
         {
-            if (TranscriptionAcceleration.RunProbeWorker(args) is { } probeExit)
-            {
-                AppDiagnostics.Record("Acceleration probe finished; exit code: " + probeExit);
-                Environment.ExitCode = probeExit;
-                return;
-            }
-
             AppDiagnostics.Record("Initializing Windows Forms");
             ApplicationConfiguration.Initialize();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);

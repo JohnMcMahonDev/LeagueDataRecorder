@@ -20,7 +20,8 @@ internal static class GameSheetExport
             "Game ID", "Date", "Game type", "Team", "Opponent", "Side", "Result", "Player", "Role", "Champion",
             "Kills", "Deaths", "Assists", "KDA", "CS", "CS/min", "Damage to champions", "Damage/min",
             "Damage taken", "Damage taken/min", "Gold", "Gold/min", "Vision score", "Vision/min", "Duration (seconds)",
-            "Team Soul", "Team Baron", "Team Herald", "Team Grubs", "Team Elder",
+            "Team Soul", "Team Baron", "Team Herald", "Team Grubs", "Team Elder", "Team Dragon", "Team Atakhan",
+            "KP %", "Gold diff @10", "CS diff @10", "XP diff @10", "Gold diff @15", "CS diff @15", "XP diff @15",
         }));
         int count = 0;
         foreach (var game in games)
@@ -38,11 +39,13 @@ internal static class GameSheetExport
                 Number(Divide(p.DamageTaken, game.Minutes)), Number(p.Gold), Number(Divide(p.Gold, game.Minutes)),
                 Number(p.Vision), Number(Divide(p.Vision, game.Minutes)), Number(game.Minutes * 60),
             };
-            foreach (string objective in GameAnalysis.ObjectiveNames)
+            foreach (string objective in new[] { "Soul", "Baron", "Herald", "Grubs", "Elder", "Dragon", "Atakhan" })
             {
                 bool? value = game.Objectives.GetValueOrDefault(objective);
                 cells.Add(value.HasValue ? value.Value ? "1" : "0" : "");
             }
+            cells.AddRange(new[] { Number(p.KillParticipation * 100), Number(p.LaneAt10?.Gold), Number(p.LaneAt10?.Cs),
+                Number(p.LaneAt10?.Xp), Number(p.LaneAt15?.Gold), Number(p.LaneAt15?.Cs), Number(p.LaneAt15?.Xp) });
             text.AppendLine(string.Join('\t', cells));
             count++;
         }

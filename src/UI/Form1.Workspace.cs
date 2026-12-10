@@ -4,12 +4,8 @@ namespace League_Data_Recorder;
 
 public partial class Form1
 {
-    private WorkspaceTabs? recordingWorkspace;
-    private TabPage? recordingHomePage;
-    private TabPage? recordingSetupPage;
-    private TabPage? recordingDiagnosticsPage;
-    private DarkButton? sessionSetupButton;
-    private DarkButton? diagnosticsButton;
+    private Control? recordingHomePanel;
+    private Label? recordingAutomationHint;
     private Label? recordingSummary;
     private WorkspaceTabs? gameWorkspace;
     private TabPage? gameCommsPage;
@@ -29,9 +25,9 @@ public partial class Form1
         historyNavButton.AccessibleName = "Games";
         historyPageTab.Text = "Games";
         devicesNavButton.Text = "Settings";
-        devicesNavButton.AccessibleName = "Transcription settings";
+        devicesNavButton.AccessibleName = "Settings";
         devicesPageTab.Text = "Settings";
-        devicesTitle.Text = "Transcription settings";
+        devicesTitle.Text = "Settings";
         appSubtitle.Text = "Record sessions · Review games · Analyze performance";
         navigationLayout.Controls.Remove(devicesNavButton);
         navigationLayout.ColumnCount = 3;
@@ -56,114 +52,88 @@ public partial class Form1
 
     private void ConsolidateRecordingWorkspace()
     {
-        ResetWorkspaceTable(recordingLayout, 1, 4);
+        recordingNavButton.Text = "Home";
+        recordingNavButton.AccessibleName = recordingPageTab.Text = "Home";
+        ResetWorkspaceTable(recordingLayout, 1, 3);
         recordingLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (float height in new[] { 52F, 76F, 16F })
-            recordingLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        recordingLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
+        recordingLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
         recordingLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        ResetWorkspaceTable(sessionActionsLayout, 4, 1);
-        foreach (float width in new[] { 170F, 156F, 136F })
-            sessionActionsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width));
+        ResetWorkspaceTable(sessionActionsLayout, 2, 1);
+        sessionActionsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 245));
         sessionActionsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        sessionActionsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-        var command = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 12, 0) };
+        sessionActionsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var command = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 8, 16, 8) };
         startRecordingButton.Margin = stopRecordingButton.Margin = Padding.Empty;
-        startRecordingButton.Text = "●  Start recording";
+        startRecordingButton.Text = "Start auto-recording";
+        startRecordingButton.AccessibleName = "Start automatic game recording";
         startRecordingButton.BackColor = Color.FromArgb(37, 113, 78);
         startRecordingButton.ForeColor = Color.White;
         startRecordingButton.FlatAppearance.BorderSize = 1;
         startRecordingButton.NavigationSelected = false;
-        stopRecordingButton.Text = "■  Stop recording";
+        stopRecordingButton.Text = "Disable auto-recording";
         stopRecordingButton.BackColor = Color.FromArgb(139, 49, 61);
         stopRecordingButton.ForeColor = Color.White;
         command.Controls.Add(startRecordingButton);
         command.Controls.Add(stopRecordingButton);
-        sessionSetupButton = WorkspaceButton("Session setup", 144);
-        diagnosticsButton = WorkspaceButton("Activity log", 124);
-        sessionSetupButton.Dock = diagnosticsButton.Dock = DockStyle.Fill;
+        historyToolTip.SetToolTip(startRecordingButton, "Connect to League and automatically record each game as it starts. Leave enabled across your session.");
+        recordingAutomationHint = new Label { Dock = DockStyle.Fill, ForeColor = AppTheme.Muted,
+            TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
         AddWorkspaceControl(sessionActionsLayout, command, 0, 0);
-        AddWorkspaceControl(sessionActionsLayout, sessionSetupButton, 1, 0);
-        AddWorkspaceControl(sessionActionsLayout, diagnosticsButton, 2, 0);
+        AddWorkspaceControl(sessionActionsLayout, recordingAutomationHint, 1, 0);
         AddWorkspaceControl(recordingLayout, sessionActionsLayout, 0, 0);
         AddWorkspaceControl(recordingLayout, sessionStatsLayout, 0, 1);
 
-        recordingWorkspace = WorkspaceView();
-        recordingHomePage = WorkspacePage("Session overview");
-        recordingSetupPage = WorkspacePage("Session setup");
-        recordingDiagnosticsPage = WorkspacePage("Activity log");
-        recordingWorkspace.TabPages.AddRange(new[] { recordingHomePage, recordingSetupPage, recordingDiagnosticsPage });
-        AddWorkspaceControl(recordingLayout, recordingWorkspace, 0, 3);
+        var home = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        home.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        home.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        home.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        recordingHomePanel = home;
+        AddWorkspaceControl(recordingLayout, home, 0, 2);
         settingsTitle.Text = "Session setup";
-        var setup = new TableLayoutPanel
-        { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
-        setup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        setup.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 580));
-        setup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        setup.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        AddWorkspaceControl(setup, settingsPanel, 1, 0);
-        recordingSetupPage.Controls.Add(setup);
-        recordingDiagnosticsPage.Controls.Add(logPanel);
-        logTitle.Text = "Session activity";
         InitializeSessionGameType();
-
-        var summaryCard = new DarkSurface
-        { Dock = DockStyle.Top, Height = 182, BackColor = AppTheme.Surface, Padding = new Padding(22, 16, 22, 16) };
-        var summaryLayout = new TableLayoutPanel
-        { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
-        summaryLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        summaryLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        summaryLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        summaryLayout.Controls.Add(new Label
-        {
-            Text = "Session overview", Dock = DockStyle.Fill, Margin = Padding.Empty,
-            Font = new Font(Font.FontFamily, 12, FontStyle.Bold), ForeColor = AppTheme.Text,
-        }, 0, 0);
-        recordingSummary = new Label
-        { Dock = DockStyle.Fill, Margin = Padding.Empty, ForeColor = AppTheme.Muted, AutoEllipsis = true };
-        AddWorkspaceControl(summaryLayout, recordingSummary, 0, 1);
-        summaryCard.Controls.Add(summaryLayout);
-        recordingHomePage.Controls.Add(summaryCard);
+        var setupScroll = new DarkSurface { Dock = DockStyle.Fill, AutoScroll = true, Margin = new Padding(0, 0, 12, 0) };
+        settingsPanel.Dock = DockStyle.Top;
+        settingsPanel.Height = settingsLayout.Height + 40;
+        setupScroll.Controls.Add(settingsPanel);
+        home.Controls.Add(setupScroll, 0, 0);
+        var activity = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        activity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
+        activity.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        recordingSummary = new Label { Dock = DockStyle.Fill, ForeColor = AppTheme.Muted,
+            AutoEllipsis = true, Padding = new Padding(12, 6, 12, 6), BackColor = AppTheme.Surface };
+        activity.Controls.Add(recordingSummary, 0, 0);
+        activity.Controls.Add(logPanel, 0, 1);
+        logTitle.Text = "Activity log";
+        home.Controls.Add(activity, 1, 0);
         void UpdateSummary()
         {
-            string folder = folderTextBox.Text.Trim();
-            string ally = allyTeamTextBox.Text.Trim(), enemy = enemyTeamTextBox.Text.Trim();
-            string[] captures = new[]
-            {
-                recordVideoCheckbox.Checked ? "Video" : "", recordAudioCheckbox.Checked ? "Voice comms" : "",
-                saveReplayCheckbox.Checked ? "Replay" : "", saveRawDataCheckbox.Checked ? "Raw data" : "",
-            };
-            recordingSummary.Text = (folder.Length > 0 ? "Folder: " + folder : "Choose a recordings folder in Session setup.") +
-                "\n\n" + (ally.Length + enemy.Length > 0 ? (ally.Length > 0 ? ally : "Allies") + " vs " +
-                (enemy.Length > 0 ? enemy : "Opponents") : "Team names can be set in Session setup.") +
-                "\n" + GameTypes.Normalize(sessionGameTypeCombo.Text) + "  ·  " + string.Join("  ·  ", captures.Where(s => s.Length > 0));
+            string[] captures = { recordVideoCheckbox.Checked ? "Video" : "", recordAudioCheckbox.Checked ? "Voice comms" : "",
+                saveReplayCheckbox.Checked ? "Replay" : "", saveRawDataCheckbox.Checked ? "Raw data" : "" };
+            recordingSummary.Text = allyTeamTextBox.Text.Trim() + " vs " + enemyTeamTextBox.Text.Trim() +
+                " · " + GameTypes.Normalize(sessionGameTypeCombo.Text) + "\n" + string.Join(" · ", captures.Where(t => t.Length > 0));
             historyToolTip.SetToolTip(recordingSummary, recordingSummary.Text);
         }
-        foreach (TextBox box in new[] { folderTextBox, allyTeamTextBox, enemyTeamTextBox })
-            box.TextChanged += (_, _) => UpdateSummary();
+        foreach (TextBox box in new[] { allyTeamTextBox, enemyTeamTextBox }) box.TextChanged += (_, _) => UpdateSummary();
         foreach (CheckBox box in new[] { recordVideoCheckbox, recordAudioCheckbox, saveReplayCheckbox, saveRawDataCheckbox })
             box.CheckedChanged += (_, _) => UpdateSummary();
         sessionGameTypeCombo.TextChanged += (_, _) => UpdateSummary();
-        sessionSetupButton.Click += (_, _) => recordingWorkspace.SelectedTab =
-            recordingWorkspace.SelectedTab == recordingSetupPage ? recordingHomePage : recordingSetupPage;
-        diagnosticsButton.Click += (_, _) => recordingWorkspace.SelectedTab =
-            recordingWorkspace.SelectedTab == recordingDiagnosticsPage ? recordingHomePage : recordingDiagnosticsPage;
-        recordingWorkspace.SelectedIndexChanged += (_, _) =>
-        {
-            StyleSectionButton(sessionSetupButton, recordingWorkspace.SelectedTab == recordingSetupPage);
-            StyleSectionButton(diagnosticsButton, recordingWorkspace.SelectedTab == recordingDiagnosticsPage);
-        };
         UpdateSummary();
     }
 
     private void UpdateWorkspaceRecordingAction()
     {
-        if (recordingWorkspace is null) return;
+        if (recordingHomePanel is null) return;
         startRecordingButton.BackColor = startRecordingButton.Enabled ? Color.FromArgb(37, 113, 78) : AppTheme.Inset;
         startRecordingButton.FlatAppearance.BorderColor = Color.FromArgb(67, 163, 112);
         stopRecordingButton.BackColor = Color.FromArgb(139, 49, 61);
-        if (!stopRecordingButton.Text.StartsWith("■", StringComparison.Ordinal))
-            stopRecordingButton.Text = "■  " + stopRecordingButton.Text;
+        stopRecordingButton.Text = savingSession ? "Saving games…" : stoppingSession ? "Disabling…" :
+            startingSession ? "Cancel connection" : currentSessionData != null && !recordingSession ? "Retry save" : "Disable auto-recording";
+        recordingAutomationHint!.Text = recordingSession
+            ? "Auto-recording is enabled. Games are captured automatically when they begin and saved when they end."
+            : "Automatically record games as they begin. Enable once for the session; capture starts when League enters a game.";
         bool active = startingSession || recordingSession || stoppingSession || savingSession || currentSessionData != null;
         startRecordingButton.Visible = !active;
         stopRecordingButton.Visible = active;
@@ -175,7 +145,7 @@ public partial class Form1
         historyListTitle.Text = "Games";
         ResetWorkspaceTable(historyDetailLayout, 1, 5);
         historyDetailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (float height in new[] { 64F, 46F })
+        foreach (float height in new[] { 64F, 84F })
             historyDetailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         historyDetailLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         historyDetailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
@@ -187,6 +157,7 @@ public partial class Form1
         var overview = WorkspacePage("Overview");
         gameCommsPage = WorkspacePage("Transcript");
         gameWorkspace.TabPages.AddRange(new[] { overview, gameCommsPage });
+        gameWorkspace.SelectedTab = overview;
         gameWorkspace.SelectedIndexChanged += (_, _) => videoReview?.Pause();
         InitializeCommsAnalysisPage();
         AddWorkspaceControl(historyDetailLayout, gameWorkspace, 0, 2);
@@ -206,13 +177,18 @@ public partial class Form1
         foreach (float width in new[] { 116F, 116F, 80F })
             historyToolbarLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width));
         historyToolbarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        var view = new DarkComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2),
-            AccessibleName = "Game view", DropDownWidth = 240 };
-        view.Items.AddRange(["Overview", "Transcript", "Comms · Players", "Comms · Callouts"]);
-        view.SelectedIndex = 0;
-        view.SelectedIndexChanged += (_, _) => gameWorkspace.SelectedIndex = view.SelectedIndex;
-        gameWorkspace.SelectedIndexChanged += (_, _) => view.SelectedIndex = gameWorkspace.SelectedIndex;
-        historyToolbarLayout.Controls.Add(view, 0, 0);
+        var viewLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = AppTheme.Text, Font = new Font(Font, FontStyle.Bold), Text = "Overview" };
+        historyToolbarLayout.Controls.Add(viewLabel, 0, 0);
+        historyToolbarLayout.RowCount = 2;
+        historyToolbarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        var viewNavigation = SectionNavigation(gameWorkspace, (overview, "Overview"), (gameCommsPage, "Transcript"),
+            (gameCommsAnalysisPage!, "Comms stats"), (gameCommsCallsPage!, "Callouts"));
+        viewNavigation.AutoScroll = true;
+        viewNavigation.AccessibleName = "Game review sections";
+        historyToolbarLayout.Controls.Add(viewNavigation, 0, 1);
+        historyToolbarLayout.SetColumnSpan(viewNavigation, 4);
+        gameWorkspace.SelectedIndexChanged += (_, _) => viewLabel.Text = gameWorkspace.SelectedTab?.Text ?? "Game review";
         AddWorkspaceControl(historyToolbarLayout, transcribeButton, 1, 0);
         copyGameDataMenuItem = new ToolStripMenuItem("Copy game data") { Enabled = false,
             ToolTipText = "Copy both teams' statistics. Paste into Google Sheets with Ctrl+V." };
@@ -455,13 +431,18 @@ public partial class Form1
         { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, AutoSize = false };
         var buttons = items.Select(item => (Button: WorkspaceButton(item.Text, Math.Max(82, item.Text.Length * 8 + 24)), item.Page)).ToArray();
         void Update()
-        { foreach (var item in buttons) StyleSectionButton(item.Button, tabs.SelectedTab == item.Page); }
+        {
+            var selected = tabs.SelectedTab ?? (tabs.TabPages.Count > 0 ? tabs.TabPages[0] : null);
+            foreach (var item in buttons) StyleSectionButton(item.Button, selected == item.Page);
+        }
         foreach (var item in buttons)
         {
             item.Button.Click += (_, _) => tabs.SelectedTab = item.Page;
             layout.Controls.Add(item.Button);
         }
         tabs.SelectedIndexChanged += (_, _) => Update();
+        tabs.HandleCreated += (_, _) => Update();
+        layout.HandleCreated += (_, _) => Update();
         Update();
         return layout;
     }

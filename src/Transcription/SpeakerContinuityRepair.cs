@@ -3,6 +3,46 @@ namespace League_Data_Recorder;
 
 public static partial class TranscriptPostProcessor
 {
+    private static void RepairInterruptedSentenceEndings(List<WordResult> words, SpeakerTimeline timeline,
+        TranscriptPostProcessingReport report, CancellationToken token)
+    {
+        if (!timeline.HasTurns) return;
+        var labels = words.Select(w => w.Speaker).ToArray();
+        bool Anchor(int index, string speaker) => index >= 0 && Same(labels[index], speaker)
+            && !words[index].OverlappingSpeech && !IsReadabilityMarker(words[index])
+            && words[index].SpeakerSource is not ("repetition_placeholder" or "short_speaker_gap")
+            && !(words[index].SpeakerSource?.Contains("continuity", StringComparison.Ordinal) ?? false)
+            && words[index].End - words[index].Start >= .02;
+        for (int first = 3; first < words.Count; first++)
+        {
+            token.ThrowIfCancellationRequested();
+            var word = words[first];
+            string? target = labels[first - 1];
+            if (Unknown(target) || !word.OverlappingSpeech || Same(labels[first], target)
+                || !Enumerable.Range(first - 3, 3).All(i => Anchor(i, target!))
+                || Enumerable.Range(first - 2, 3).Any(i => EndsSentence(words[i - 1])
+                    || words[i].Start < words[i - 1].Start || words[i].Start - words[i - 1].End > .45)) continue;
+            int end = first;
+            while (end < words.Count && end - first < 2 && words[end].OverlappingSpeech
+                && words[end].End - words[first].Start <= .8)
+            {
+                var tail = words[end];
+                if (IsReadabilityMarker(tail) || tail.SpeakerSource is "manual" or "manual_speaker" or "repetition_placeholder"
+                    || Interjections.Contains(Key(tail.Word)) || tail.End <= tail.Start) break;
+                var coverage = timeline.Coverage(tail.Start, tail.End);
+                if (coverage.GetValueOrDefault(target!) < .70 || coverage.Any(p => p.Key != target && p.Value > .35)) break;
+                if (end > first && (words[end].Start < words[end - 1].Start || words[end].Start - words[end - 1].End > .45)) break;
+                end++;
+                if (EndsSentence(tail)) break;
+            }
+            if (end == first || !EndsSentence(words[end - 1])) continue;
+            for (int i = first; i < end; i++)
+                if (!Same(words[i].Speaker, target)) SetSpeaker(words[i], target!, "sentence_tail_rttm_continuity", report);
+            // Keep overlap flags/candidates: the competing voice was still present.
+            first = end - 1;
+        }
+    }
+
     // Use frozen labels: an inferred word never becomes evidence for another.
     private static void RepairStableSpeakerSpans(List<WordResult> words, SpeakerTimeline timeline,
         TranscriptPostProcessingReport report, CancellationToken token)

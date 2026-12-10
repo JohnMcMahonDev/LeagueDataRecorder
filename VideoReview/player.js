@@ -6,8 +6,9 @@
     fights: [], visibleFights: [], fightLayoutKey: "", activeFight: null, fightHover: null, fightHoverTimer: null,
     objectiveCalls: [], visibleObjectives: [], objectiveLayoutKey: "", objectiveRevision: 0, activeObjectiveKey: "", selectedObjective: "",
     objectiveEvents: [], visibleTaken: [], takenLayoutKey: "", takenRevision: 0, takenStatus: "", activeTaken: "",
-    timelineSelection: ["fights", "calls", "objectives", "gold", "outlook"], gold: [], goldStatus: "", goldLayoutKey: "", goldMaxGap: 15, goldInterpolate: false, toneVisible: [],
-    tone: [], toneStatus: "", toneWindowSeconds: 20, toneAudioShift: 0, toneRevision: 0, toneLayoutKey: "", activeTone: null,
+    timelineSelection: ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"], timelinesVisible: false, gold: [], goldStatus: "", goldLayoutKey: "", goldMaxGap: 15, goldInterpolate: false, toneVisible: [],
+    tone: [], toneStatus: "", toneWindowSeconds: 20, toneSmoothingSeconds: 60, toneAudioShift: 0, toneRevision: 0, toneLayoutKey: "", activeTone: null,
+    prepRevision: 0, laneRevision: 0, preparation: [], preparationStatus: "", prepLayoutKey: "", lanes: [], laneStatus: "", laneMaxGap: 105, laneLayoutKey: "",
     offset: 0, audioCorrection: 0, captionAudioShift: 0, audioBuffering: false, muted: false, volume: .8, rate: 1, playing: false, buffering: false,
     loading: false, mediaFailed: false, movingHost: false, fullscreen: false, pendingSeek: null, frame: null, captionStatus: "",
     playRevision: 0, transportRevision: 0, playPending: new Map(), alignAudio: false,
@@ -36,6 +37,7 @@
   }
   function controls() {
     const active = hasMedia();
+    $("clipToggle").disabled = !(state.media?.video && state.media?.audio);
     for (const id of ["play", "back", "forward", "seek"]) $(id).disabled = !active;
     // Native paused/waiting state changes during seeks and buffering. The
     // transport button reflects the user request, so it remains stable.
@@ -52,6 +54,7 @@
     renderTakenTimeline(); highlightTaken();
     renderToneTimeline(); highlightTone();
     renderGoldTimeline(); highlightGold();
+    renderPreparationTimeline(); renderLaneTimeline();
     renderLoading();
   }
   function closeFightList(returnFocus = false) {
@@ -293,6 +296,7 @@
     const open = !$("objectiveList").hidden;
     $("objectiveList").hidden = true;
     $("objectiveListToggle").setAttribute("aria-expanded", "false");
+    for (const marker of $("objectiveMarkers").querySelectorAll("[aria-expanded]")) marker.setAttribute("aria-expanded", "false");
     if (open && returnFocus) $("objectiveListToggle").focus();
   }
   function prepareObjectiveCalls(calls) {
@@ -302,12 +306,14 @@
       !ids.has(c.id) && ids.add(c.id)).map(c => ({ ...c, label: c.label.slice(0, 120),
         speaker: typeof c.speaker === "string" && c.speaker.trim() ? c.speaker : "Unassigned",
         champion: typeof c.champion === "string" ? c.champion : "",
-        role: ["top", "jungle", "mid", "adc", "support", "coach", "overlap"].includes(c.role) ? c.role : "unknown"
+        role: ["top", "jungle", "mid", "adc", "support", "coach", "overlap"].includes(c.role) ? c.role : "unknown",
+        callKind: c.category === "Summoner" ? "summoner" : c.category === "Jungle <15:00" ? "tracking" : "objective"
       })).sort((a, b) => a.start - b.start);
     state.objectiveRevision++; state.activeObjectiveKey = "";
     if (!state.objectiveCalls.some(c => c.id === state.selectedObjective)) state.selectedObjective = "";
     closeObjectiveList(); renderObjectiveTimeline(); highlightObjectiveCall();
   }
+  const callType = cue => ({ summoner: "Summoner spell", tracking: "Tracking", objective: "Objective call" }[cue.callKind] || "Objective call");
   const objectiveVideoTime = cue => cue.start + state.captionAudioShift + state.offset + (state.media?.video ? totalAudioOffset() : 0);
   function jumpToObjective(cue) {
     hideFightTooltip(); closeFightList();
@@ -315,6 +321,43 @@
     seekComms(cue.start);
     closeObjectiveList(true);
     highlightObjectiveCall();
+  }
+  // Merge overlapping call intervals and marker hit areas at the current scale.
+  // Recompute on resize; the individual call IDs and seek positions stay intact.
+  function groupCallMarkers(cues, length, width, videoTime) {
+    if (!(length > 0 && width > 0)) return [];
+    const groups = [];
+    function bounds(group) {
+      group.size = Math.min(width, group.calls.length > 1 ? Math.max(40, 24 + String(group.calls.length).length * 7) : 17);
+      group.left = clamp(group.start / length * width, 0, Math.max(0, width - group.size));
+      group.right = Math.max(group.left + group.size, clamp(group.end / length * width, 0, width));
+    }
+    for (const cue of [...cues].sort((a, b) => a.start - b.start)) {
+      const start = videoTime(cue);
+      const group = { calls: [cue], start, end: start + Math.max(0, cue.end - cue.start) };
+      bounds(group);
+      while (groups.length && (group.left <= groups.at(-1).right + 4 || group.start <= groups.at(-1).end)) {
+        const previous = groups.pop();
+        group.calls = [...previous.calls, ...group.calls];
+        group.start = Math.min(previous.start, group.start); group.end = Math.max(previous.end, group.end);
+        bounds(group);
+      }
+      groups.push(group);
+    }
+    return groups;
+  }
+  function openCallGroup(calls, marker) {
+    const open = marker.getAttribute("aria-expanded") !== "true";
+    closeObjectiveList();
+    if (!open) return;
+    closeTakenList(); closeFightList(); hideFightTooltip(); closeToneDetails();
+    const ids = new Set(calls.map(c => c.id));
+    for (const entry of $("objectiveList").querySelectorAll("[data-objective]")) entry.hidden = !ids.has(entry.dataset.objective);
+    $("objectiveList").querySelector(".fight-list-heading").textContent = `${calls.length} grouped calls · choose a call to jump to its timestamp`;
+    $("objectiveList").hidden = false;
+    $("objectiveListToggle").setAttribute("aria-expanded", "true");
+    marker.setAttribute("aria-expanded", "true");
+    $("objectiveList").querySelector("button:not([hidden])")?.focus();
   }
   function renderObjectiveTimeline() {
     const shown = timelineVisible("calls") && hasMedia() && state.objectiveCalls.length > 0;
@@ -333,31 +376,45 @@
     state.objectiveLayoutKey = key;
     state.visibleObjectives = length > 0 ? state.objectiveCalls.filter(c => objectiveVideoTime(c) >= 0 && objectiveVideoTime(c) < length) : [];
     $("objectiveCount").textContent = String(state.visibleObjectives.length);
-    $("objectiveCount").title = `${state.visibleObjectives.length} of ${state.objectiveCalls.length} objective calls in this recording`;
+    $("objectiveCount").title = `${state.visibleObjectives.length} of ${state.objectiveCalls.length} calls in this recording`;
     $("objectiveListToggle").disabled = state.visibleObjectives.length === 0;
     $("objectiveMarkers").classList.toggle("objective-empty", !state.visibleObjectives.length);
     const markers = [], entries = [];
-    for (let index = 0; index < state.visibleObjectives.length; index++) {
-      const cue = state.visibleObjectives[index];
-      const description = `${cue.label} · ${cue.speaker} · ${time(objectiveVideoTime(cue))}`;
+    const groups = groupCallMarkers(state.visibleObjectives, length, width, objectiveVideoTime);
+    closeObjectiveList();
+    for (let index = 0; index < groups.length; index++) {
+      const group = groups[index], cue = group.calls[0], grouped = group.calls.length > 1;
+      const description = group.calls.map(c => `${callType(c)} · ${c.label} · ${c.speaker} · ${time(objectiveVideoTime(c))}`).join("\n");
       const marker = document.createElement("button"); marker.type = "button"; marker.className = "objective-marker";
-      marker.title = ""; marker.dataset.objective = cue.id; marker.setAttribute("aria-label", "Objective call: " + description);
-      const position = clamp(objectiveVideoTime(cue) / length * width, 3, Math.max(3, width - 18));
-      const next = state.visibleObjectives[index + 1];
-      const nextPosition = next ? clamp(objectiveVideoTime(next) / length * width, 3, Math.max(3, width - 18)) : width;
-      const markerWidth = Math.max(17, Math.min(170, nextPosition - position - 4, width - position - 2));
-      marker.style.left = `${position}px`; marker.style.width = `${markerWidth}px`;
+      marker.title = grouped ? `${group.calls.length} calls · click to choose\n${description}` : description;
+      marker.dataset.objectives = JSON.stringify(group.calls.map(c => c.id));
+      const kinds = [...new Set(group.calls.map(c => c.callKind))];
+      marker.dataset.callKind = kinds.length === 1 ? kinds[0] : "mixed";
+      marker.setAttribute("aria-label", marker.title);
+      const nextPosition = groups[index + 1]?.left ?? width;
+      const markerWidth = grouped ? group.size : Math.max(group.size, Math.min(170, nextPosition - group.left - 4, width - group.left));
+      marker.style.left = `${group.left}px`; marker.style.width = `${markerWidth}px`;
       const symbol = document.createElement("span"); symbol.className = "objective-symbol"; symbol.setAttribute("aria-hidden", "true");
-      const inline = document.createElement("span"); inline.className = "objective-inline-label";
-      inline.textContent = cue.label; inline.hidden = markerWidth < 60;
+      const inline = document.createElement("span"); inline.className = grouped ? "call-group-count" : "objective-inline-label";
+      inline.textContent = grouped ? String(group.calls.length) : cue.label; inline.hidden = !grouped && markerWidth < 60;
       marker.append(symbol, inline);
-      marker.addEventListener("click", () => jumpToObjective(cue)); markers.push(marker);
+      if (grouped) {
+        marker.classList.add("call-group");
+        marker.setAttribute("aria-haspopup", "true"); marker.setAttribute("aria-controls", "objectiveList");
+        marker.setAttribute("aria-expanded", "false");
+        marker.addEventListener("click", () => openCallGroup(group.calls, marker));
+      } else marker.addEventListener("click", () => jumpToObjective(cue));
+      markers.push(marker);
+    }
+    for (const cue of state.visibleObjectives) {
+      const description = `${callType(cue)} · ${cue.label} · ${cue.speaker} · ${time(objectiveVideoTime(cue))}`;
       const entry = document.createElement("button"); entry.type = "button"; entry.className = "objective-entry";
-      entry.dataset.objective = cue.id; entry.setAttribute("aria-label", description);
+      entry.dataset.objective = cue.id; entry.dataset.callKind = cue.callKind; entry.setAttribute("aria-label", description);
       const at = document.createElement("span"); at.className = "objective-entry-time";
       at.textContent = `${time(objectiveVideoTime(cue))} · ${cue.speaker}`;
+      const kind = document.createElement("span"); kind.className = "call-type"; kind.textContent = callType(cue);
       const label = document.createElement("strong"); label.textContent = cue.label;
-      entry.append(at, label); entry.addEventListener("click", () => jumpToObjective(cue)); entries.push(entry);
+      entry.append(at, kind, label); entry.addEventListener("click", () => jumpToObjective(cue)); entries.push(entry);
     }
     $("objectiveMarkers").replaceChildren(...markers);
     if (!markers.length) {
@@ -365,7 +422,7 @@
       closeObjectiveList();
     }
     const heading = document.createElement("div"); heading.className = "fight-list-heading";
-    heading.textContent = "Objective calls · recording time · click to jump";
+    heading.textContent = "Calls · recording time · click to jump";
     $("objectiveList").replaceChildren(heading, ...entries);
     state.activeObjectiveKey = "";
   }
@@ -383,8 +440,8 @@
     $("objectiveBy").textContent = cue ? cue.speaker + (cue.champion ? " · " + cue.champion : "") : "";
     $("objectiveBanner").dataset.role = cue?.role || "unknown";
     $("objectivePortrait").replaceChildren(...(cue ? [callerPortrait({ ...cue, label: cue.speaker })] : []));
-    for (const element of document.querySelectorAll("[data-objective]")) {
-      if (cue && element.dataset.objective === cue.id) element.setAttribute("aria-current", "true");
+    for (const element of document.querySelectorAll("[data-objective],[data-objectives]")) {
+      if (cue && (element.dataset.objective === cue.id || JSON.parse(element.dataset.objectives || "[]").includes(cue.id))) element.setAttribute("aria-current", "true");
       else element.removeAttribute("aria-current");
     }
   }
@@ -523,18 +580,23 @@
   const toneScore = value => Math.round(clamp(value, 0, 1) * 100);
   function toneDescription(cue) {
     return `${time(Math.max(0, toneVideoTime(cue.start)))}–${time(Math.max(0, toneVideoTime(cue.end)))} · Team Outlook ${toneScore(cue.valence)}/100` +
-      ` · ${state.toneWindowSeconds}s audio context (estimated vocal tone)`;
+      ` · ${state.toneSmoothingSeconds}s rolling average · ${state.toneWindowSeconds}s audio context (estimated vocal tone)`;
   }
   function prepareTone(tone, audioShift) {
-    state.tone = (Array.isArray(tone?.segments) ? tone.segments : []).filter(c => c && finite(c.start) && finite(c.end) &&
-      c.end > c.start && finite(c.valence)).sort((a, b) => a.start - b.start);
+    state.toneAnalyzed = finite(tone?.durationSeconds) && tone.durationSeconds > 0;
+    const unique = new Map();
+    for (const cue of Array.isArray(tone?.segments) ? tone.segments : [])
+      if (cue && finite(cue.start) && finite(cue.end) && cue.end > cue.start && finite(cue.valence))
+        unique.set(`${cue.start}:${cue.end}`, { ...cue, valence: clamp(cue.valence, 0, 1) });
+    state.tone = [...unique.values()].sort((a, b) => a.start - b.start || a.end - b.end);
     state.toneWindowSeconds = Number.isInteger(tone?.windowSeconds) && tone.windowSeconds >= 5 && tone.windowSeconds <= 60 ? tone.windowSeconds : 20;
+    state.toneSmoothingSeconds = Number.isInteger(tone?.smoothingSeconds) && tone.smoothingSeconds > 0 ? tone.smoothingSeconds : 60;
     state.toneStatus = typeof tone?.status === "string" ? tone.status : "Select Transcribe to add team Outlook.";
     state.toneAudioShift = finite(audioShift) ? audioShift : 0;
     state.toneRevision++; state.toneLayoutKey = ""; state.activeTone = null;
     $("toneStatus").textContent = state.toneStatus;
-    $("toneReadout").textContent = "Hover or focus a window for the team's measured Outlook. Click to listen.";
-    $("toneHint").textContent = "0–100 · rolling audio context · silent windows are left blank · click to seek";
+    $("toneReadout").textContent = "Hover or focus a window for the team's smoothed Outlook. Click to listen.";
+    $("toneHint").textContent = "0–100 · 60s rolling average · silence returns to 50 · click to seek";
     renderToneTimeline(); highlightTone();
   }
   function toneColor(value) {
@@ -544,7 +606,14 @@
   }
   // Shape-preserving cubic interpolation keeps every observed high/low point
   // and cannot overshoot the neighboring measurements like a generic spline.
-  function outlookCurve(points) {
+  function outlookCurve(source) {
+    // Clipping a shifted recording can put several points at the same pixel.
+    // Collapse them before calculating slopes so SVG never receives NaN/Infinity.
+    const points = [];
+    for (const point of source.filter(p => finite(p.x) && finite(p.y)).sort((a, b) => a.x - b.x)) {
+      if (points.length && point.x - points.at(-1).x < .000001) points[points.length - 1] = point;
+      else points.push(point);
+    }
     if (!points.length) return "";
     if (points.length === 1) return `M${points[0].x},${points[0].y}`;
     const slopes = points.slice(1).map((p, i) => (p.y - points[i].y) / (p.x - points[i].x));
@@ -562,14 +631,30 @@
     }
     return d;
   }
-  function outlookRuns(cues) {
-    // A missing five-second measurement is a real gap, never a neutral score.
-    const runs = [];
+  function outlookSilence(cues, length) {
+    if (length <= 0) return [];
+    if (!cues.length) return state.toneAnalyzed ? [{ start: 0, end: length }] : [];
+    const gaps = [];
+    let end = 0;
     for (const cue of cues) {
-      if (!runs.length || cue.start > runs.at(-1).at(-1).end + .001) runs.push([]);
-      runs.at(-1).push(cue);
+      const start = clamp(toneVideoTime(cue.start), 0, length);
+      if (start > end) gaps.push({ start: end, end: start });
+      end = Math.max(end, clamp(toneVideoTime(cue.end), 0, length));
     }
-    return runs;
+    if (end < length) gaps.push({ start: end, end: length });
+    return gaps;
+  }
+  function outlookPlotPoints(cues, length, width) {
+    const y = value => 9 + (1 - clamp(value, 0, 1)) * 86;
+    const points = outlookSilence(cues, length).flatMap(gap => [
+      { x: gap.start / length * width, y: y(.5) }, { x: gap.end / length * width, y: y(.5) }
+    ]);
+    for (const cue of cues) points.push({ x: cue.plotTime / length * width, y: y(cue.valence) });
+    if (cues.length) {
+      if (toneVideoTime(cues[0].start) <= 0) points.push({ x: 0, y: y(cues[0].valence) });
+      if (toneVideoTime(cues.at(-1).end) >= length) points.push({ x: width, y: y(cues.at(-1).valence) });
+    }
+    return points;
   }
   function svgElement(tag, attributes = {}) {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -584,14 +669,14 @@
     if (key === state.toneLayoutKey) return; state.toneLayoutKey = key;
     state.toneVisible = state.tone.filter(c => toneVideoTime(c.end) > 0 && toneVideoTime(c.start) < length)
       .map((c, id) => ({ ...c, id, plotTime: clamp(toneVideoTime((c.start + c.end) / 2), 0, length) }));
-    $("toneBaseline").textContent = `Team Outlook · ${state.toneWindowSeconds}s audio context · fixed 0–100 scale`;
+    $("toneBaseline").textContent = `Team Outlook · ${state.toneSmoothingSeconds}s rolling average · ${state.toneWindowSeconds}s audio context · fixed 0–100 scale`;
     $("toneMarkers").replaceChildren();
     $("toneMarkers").setAttribute("aria-valuemin", "0"); $("toneMarkers").setAttribute("aria-valuemax", String(length));
-    if (!state.toneVisible.length || width <= 0 || length <= 0) {
+    if ((!state.toneVisible.length && !state.toneAnalyzed) || width <= 0 || length <= 0) {
       const empty = document.createElement("span"); empty.className = "tone-empty"; empty.textContent = "No team Outlook estimate"; empty.title = state.toneStatus;
       $("toneMarkers").append(empty); state.activeTone = null; return;
     }
-    const height = 104, top = 9, span = 86, middle = top + span / 2;
+    const height = 104, top = 9, span = 86;
     const chart = svgElement("svg", { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", "aria-hidden": "true" });
     const defs = svgElement("defs"), gradient = svgElement("linearGradient", { id: "outlookGradient", gradientUnits: "userSpaceOnUse", x1: 0, y1: top, x2: 0, y2: top + span });
     for (const [offset, color] of [["0%", "#73d7ad"], ["50%", "#a5b5c9"], ["100%", "#f08d9e"]]) gradient.append(svgElement("stop", { offset, "stop-color": color }));
@@ -601,25 +686,10 @@
       chart.append(svgElement("path", { d: `M0,${y} H${width}`, stroke: value === .5 ? "#718196" : "#405064", "stroke-opacity": .6, "stroke-dasharray": "3 5" }));
       const label = svgElement("text", { x: 3, y: y - 2, fill: "#8d9db2", "font-size": 9 }); label.textContent = String(value * 100); chart.append(label);
     }
-    for (const run of outlookRuns(state.toneVisible)) {
-      const points = run.map(c => ({ x: c.plotTime / length * width, y: top + (1 - clamp(c.valence, 0, 1)) * span }));
-      const first = points[0], last = points.at(-1);
-      const left = clamp(toneVideoTime(run[0].start), 0, length) / length * width;
-      const right = clamp(toneVideoTime(run.at(-1).end), 0, length) / length * width;
-      const curvePoints = [...(left < first.x ? [{ x: left, y: first.y }] : []), ...points,
-        ...(right > last.x ? [{ x: right, y: last.y }] : [])];
-      const d = outlookCurve(curvePoints);
-      if (curvePoints.length > 1) {
-        chart.append(svgElement("path", { d: `${d} L${right},${middle} L${left},${middle} Z`, fill: "url(#outlookGradient)", opacity: .18 }));
-        chart.append(svgElement("path", { d, fill: "none", stroke: "url(#outlookGradient)", "stroke-width": 2.8, "stroke-linecap": "round", "stroke-linejoin": "round" }));
-      }
-      for (let i = 0; i < run.length; i++) {
-        const cue = run[i], point = points[i];
-        const dot = svgElement("circle", { cx: point.x, cy: point.y, r: cue.valence < .4 ? 2.8 : 1.8,
-          fill: toneColor(cue.valence), "data-tone-id": cue.id, "data-low": String(cue.valence < .4) });
-        const title = svgElement("title"); title.textContent = toneDescription(cue); dot.append(title); chart.append(dot);
-      }
-    }
+    const d = outlookCurve(outlookPlotPoints(state.toneVisible, length, width));
+    chart.append(svgElement("path", { id: "outlookLine", d, fill: "none", stroke: "url(#outlookGradient)",
+      "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    chart.append(svgElement("circle", { id: "outlookActivePoint", r: 3, fill: "#dce9f4", opacity: 0 }));
     chart.append(svgElement("path", { id: "outlookPlayhead", d: `M0,0 V${height}`, stroke: "#ecf5ff", "stroke-width": 1, opacity: .75 }));
     $("toneMarkers").append(chart); state.activeTone = null;
   }
@@ -634,13 +704,142 @@
     $("toneMarkers").setAttribute("aria-valuenow", String(now));
     const cue = state.toneVisible.find(c => toneVideoTime(c.start) <= now && toneVideoTime(c.end) > now);
     const id = cue?.id ?? -1; if (state.activeTone === id) return; state.activeTone = id;
-    $("toneNow").textContent = cue ? String(toneScore(cue.valence)) : "—";
-    $("toneNow").title = cue ? toneDescription(cue) : "No measured comms audio at this time";
-    $("toneMarkers").setAttribute("aria-valuetext", cue ? toneDescription(cue) : "No measured speech at this time");
-    for (const dot of $("toneMarkers").querySelectorAll("[data-tone-id]")) dot.setAttribute("aria-current", String(Number(dot.dataset.toneId) === id));
+    const silence = state.toneAnalyzed || state.tone.length > 0;
+    $("toneNow").textContent = cue ? String(toneScore(cue.valence)) : silence ? "50" : "—";
+    $("toneNow").title = cue ? toneDescription(cue) : silence ? "Silence · neutral display (excluded from team average)" : state.toneStatus;
+    $("toneMarkers").setAttribute("aria-valuetext", cue ? toneDescription(cue) : silence ? "Silence, neutral 50" : "No measured speech at this time");
+    const point = $("outlookActivePoint");
+    if (point) {
+      point.setAttribute("opacity", cue ? "1" : "0");
+      if (cue) {
+        point.setAttribute("cx", String(cue.plotTime / duration() * width));
+        point.setAttribute("cy", String(9 + (1 - cue.valence) * 86));
+        point.setAttribute("fill", toneColor(cue.valence));
+      }
+    }
   }
+  function toggleTimelines(show = $("timelineOverlay").hidden) {
+    state.timelinesVisible = show;
+    $("timelineOverlay").hidden = !show || !hasMedia();
+    $("timelineToggle").setAttribute("aria-expanded", String(show));
+    if (!show) { closeFightList(); closeObjectiveList(); closeTakenList(); closeToneDetails(); hideFightTooltip(); }
+    else { state.laneLayoutKey = state.prepLayoutKey = ""; renderFightTimeline(); controls(); }
+    savePlayerPreferences();
+  }
+  function preparePreparation(report) {
+    state.preparation = (Array.isArray(report?.windows) ? report.windows : [])
+      .filter(w => w && finite(w.start) && finite(w.end) && w.end > w.start);
+    state.preparationStatus = report?.status || "Transcribe this game to find objective preparation.";
+    state.prepRevision++; state.prepLayoutKey = ""; renderPreparationTimeline();
+  }
+  function renderPreparationTimeline() {
+    const show = Boolean(state.media?.video) && timelineVisible("preparation");
+    $("preparationTimeline").hidden = !show;
+    if (!show || $("timelineOverlay").hidden) return;
+    const length = duration(), key = `${length}:${state.prepRevision}`;
+    if (key === state.prepLayoutKey) return; state.prepLayoutKey = key;
+    const rows = $("preparationRows"); rows.replaceChildren(); rows.title = state.preparationStatus;
+    const visible = state.preparation.filter(w => w.end > 0 && w.start < length);
+    if (!visible.length || length <= 0) { rows.textContent = state.preparationStatus; return; }
+    for (const kind of [...new Set(visible.map(w => w.kind))]) {
+      const row = document.createElement("div"); row.className = "prep-row";
+      const label = document.createElement("span"); label.textContent = kind[0].toUpperCase() + kind.slice(1);
+      const track = document.createElement("div"); track.className = "prep-track";
+      for (const w of visible.filter(w => w.kind === kind)) {
+        const start = Math.max(0, w.start), end = Math.min(length, w.end);
+        if (end <= start) continue;
+        const marker = document.createElement("button"); marker.type = "button"; marker.className = "prep-window";
+        marker.dataset.side = w.side; marker.style.left = `${start / length * 100}%`; marker.style.width = `${(end - start) / length * 100}%`;
+        const lead = finite(w.leadSeconds) ? `${w.leadSeconds.toFixed(1)}s before spawn${w.leadSeconds < 0 ? " (late mention)" : ""}` : "spawn lead unavailable";
+        marker.title = `${w.label} · first mention ${time(w.start)} → taken ${time(w.end)} · ${lead} · ${w.side}\n${w.evidence || ""}`;
+        marker.setAttribute("aria-label", marker.title); marker.addEventListener("click", () => seekMedia(start));
+        if (finite(w.spawn) && w.spawn >= start && w.spawn <= end) {
+          const spawn = document.createElement("span"); spawn.className = "prep-spawn"; spawn.style.left = `${(w.spawn - start) / (end - start) * 100}%`; marker.append(spawn);
+        }
+        track.append(marker);
+      }
+      row.append(label, track); rows.append(row);
+    }
+  }
+  function prepareLanes(data) {
+    state.lanes = (Array.isArray(data?.matchups) ? data.matchups : []).map(m => ({ ...m,
+      samples: (Array.isArray(m.samples) ? m.samples : []).filter(s => finite(s.start) && finite(s.gameTime)).sort((a,b) => a.start-b.start) }));
+    state.laneMaxGap = finite(data?.maxGap) ? data.maxGap : 105;
+    state.laneStatus = data?.status || "Saved lane matchup histories are unavailable.";
+    state.laneRevision++; state.laneLayoutKey = ""; renderLaneTimeline();
+  }
+  function renderLaneTimeline() {
+    const show = Boolean(state.media?.video) && timelineVisible("lanes"); $("laneTimeline").hidden = !show;
+    if (!show || $("timelineOverlay").hidden) return;
+    const metric = $("laneMetric").value, length = duration(), key = `${metric}:${length}:${state.laneRevision}`;
+    if (key === state.laneLayoutKey) return; state.laneLayoutKey = key;
+    const rows = $("laneRows"); rows.replaceChildren(); $("laneHint").textContent = state.laneStatus;
+    const values = state.lanes.flatMap(m => m.samples.filter(s => s.start >= 0 && s.start <= length).map(s => s[metric])).filter(finite);
+    if (!values.length || length <= 0) { rows.textContent = "No measured lane data for this metric."; return; }
+    const max = Math.max(1, ...values.map(Math.abs)), ns = "http://www.w3.org/2000/svg";
+    function svgNode(tag, attrs) { const node = document.createElementNS(ns,tag); for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,String(v)); return node; }
+    for (const role of ["Top", "Jungle", "Mid", "ADC", "Support"]) {
+      const lane = state.lanes.find(m => m.role === role), row = document.createElement("div"); row.className = "lane-row";
+      const label = document.createElement("span"); label.textContent = `${role} · ${lane ? `${lane.champion} vs ${lane.enemyChampion}` : "unavailable"}`;
+      label.title = lane ? `${lane.player} vs ${lane.opponent}` : "Role mapping unavailable";
+      const graph = document.createElement("button"); graph.type = "button"; graph.className = "lane-graph";
+      graph.setAttribute("aria-label", `${role} ${metric} difference; click to seek. Scale −${Math.ceil(max)} to +${Math.ceil(max)}`);
+      const svg = svgNode("svg", {viewBox:"0 0 1000 46",preserveAspectRatio:"none","aria-hidden":"true"});
+      svg.append(svgNode("line",{x1:0,x2:1000,y1:23,y2:23,stroke:"#556477","stroke-width":1}));
+      const samples = lane?.samples || [];
+      const x = s => s.start / length * 1000, y = v => 23 - v / max * 21;
+      for (let i=0;i<samples.length;i++) {
+        const a=samples[i], b=samples[i+1];
+        if (finite(a[metric]) && a.start>=0 && a.start<=length) svg.append(svgNode("circle",{cx:x(a),cy:y(a[metric]),r:2,fill:a[metric]>=0?"#84dfb4":"#f19bab"}));
+        if (!b || !finite(a[metric]) || !finite(b[metric]) || b.start-a.start>state.laneMaxGap) continue;
+        const line = (x1,y1,x2,y2,color) => svg.append(svgNode("line",{x1,y1,x2,y2,stroke:color,"stroke-width":1.8}));
+        if (a[metric]*b[metric]<0) {
+          const cross=x(a)+(x(b)-x(a))*(-a[metric])/(b[metric]-a[metric]);
+          line(x(a),y(a[metric]),cross,23,a[metric]>0?"#84dfb4":"#f19bab"); line(cross,23,x(b),y(b[metric]),b[metric]>0?"#84dfb4":"#f19bab");
+        } else line(x(a),y(a[metric]),x(b),y(b[metric]),(a[metric]+b[metric])>=0?"#84dfb4":"#f19bab");
+      }
+      graph.append(svg);
+      graph.addEventListener("click", e => { const r=graph.getBoundingClientRect(); seekMedia(clamp((e.clientX-r.left)/Math.max(1,r.width),0,1)*duration()); });
+      graph.addEventListener("pointermove", e => {
+        const r=graph.getBoundingClientRect(), at=clamp((e.clientX-r.left)/Math.max(1,r.width),0,1)*duration();
+        const a=samples.findLast(s=>s.start<=at), b=samples.find(s=>s.start>=at); let value=null;
+        if (a && finite(a[metric]) && Math.abs(at-a.start)<.01) value=a[metric];
+        else if (a && b && finite(a[metric]) && finite(b[metric]) && b.start-a.start<=state.laneMaxGap)
+          value=a[metric]+(b[metric]-a[metric])*(at-a.start)/(b.start-a.start);
+        graph.title=`${role} · ${lane?.player || "?"} vs ${lane?.opponent || "?"} · ${metric} Δ ${value===null?"unavailable":goldText(value)} · video ${time(at)} · click to seek`;
+      });
+      row.append(label,graph); rows.append(row);
+    }
+  }
+  const clipTime = n => { const m=Math.floor(n/60); return `${m}:${(n-m*60).toFixed(1).padStart(4,"0")}`; };
+  function parseClipTime(text) {
+    const parts=text.trim().split(":");
+    if (!parts.length || parts.length>3 || parts.some(p=>!/^\d+(?:\.\d+)?$/.test(p))) return NaN;
+    if (parts.length>1 && parts.slice(1).some(p=>Number(p)>=60)) return NaN;
+    return parts.reduce((n,p)=>n*60+Number(p),0);
+  }
+  $("timelineToggle").addEventListener("click", () => toggleTimelines());
+  $("closeTimelines").addEventListener("click", () => { toggleTimelines(false); $("timelineToggle").focus(); });
+  $("laneMetric").addEventListener("change", () => { state.laneLayoutKey=""; renderLaneTimeline(); });
+  $("clipToggle").addEventListener("click", () => {
+    if (!state.media?.video || !state.media?.audio) return;
+    $("clipPanel").hidden = !$("clipPanel").hidden;
+    if (!$("clipPanel").hidden) {
+      $("clipStart").value=clipTime(Math.max(0,video.currentTime-15)); $("clipEnd").value=clipTime(Math.min(duration(),video.currentTime+15));
+      $("clipError").textContent=""; $("clipStart").focus();
+    }
+  });
+  $("closeClip").addEventListener("click",()=>{ $("clipPanel").hidden=true; $("clipToggle").focus(); });
+  $("markClipStart").addEventListener("click",()=>{ $("clipStart").value=clipTime(video.currentTime); });
+  $("markClipEnd").addEventListener("click",()=>{ $("clipEnd").value=clipTime(video.currentTime); });
+  $("exportClip").addEventListener("click",()=>{
+    const start=parseClipTime($("clipStart").value), end=parseClipTime($("clipEnd").value);
+    if (!finite(start)||!finite(end)||start<0||end<=start||end>duration()+.1) { $("clipError").textContent="Enter start and end inside the video, with end after start (e.g. 10:30)."; return; }
+    post({type:"exportClip",start,end}); $("clipPanel").hidden=true;
+  });
+
   function timelineVisible(name) { return state.timelineSelection.includes(name); }
-  function closeTimelinePicker() { $("timelinePicker").hidden = true; $("timelineToggle").setAttribute("aria-expanded", "false"); }
+  function closeTimelinePicker() { $("timelinePicker").hidden = true; $("timelineSettings").setAttribute("aria-expanded", "false"); }
   const goldText = value => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.round(Math.abs(value)).toLocaleString()}`;
   function prepareGold(gold) {
     state.gold = (Array.isArray(gold?.samples) ? gold.samples : []).filter(c => c && finite(c.start) && finite(c.advantage) &&
@@ -729,8 +928,10 @@
     state.loading = false; state.mediaFailed = false;
     state.media = null; state.cues = []; state.prefixEnds = []; state.cardKey = "";
     state.fights = [];
+    state.preparation = []; state.lanes = []; state.prepLayoutKey = state.laneLayoutKey = "";
+    $("clipPanel").hidden = true;
     state.gold = []; state.goldLayoutKey = ""; state.toneVisible = []; closeTimelinePicker();
-    state.tone = []; state.toneStatus = ""; state.toneLayoutKey = ""; state.activeTone = null;
+    state.tone = []; state.toneAnalyzed = false; state.toneStatus = ""; state.toneLayoutKey = ""; state.activeTone = null;
     closeToneDetails();
     state.objectiveEvents = []; state.visibleTaken = []; state.takenStatus = ""; state.takenLayoutKey = ""; state.activeTaken = "";
     state.objectiveCalls = []; state.objectiveLayoutKey = ""; state.activeObjectiveKey = ""; state.selectedObjective = "";
@@ -880,7 +1081,10 @@
     }
     try {
       Promise.resolve(element.play()).catch(failed).finally(() => {
-        if (state.playPending.get(element) === ticket) state.playPending.delete(element);
+        if (state.playPending.get(element) === ticket) {
+          state.playPending.delete(element);
+          if (element === audio && state.media === ticket.media && state.playing) syncAudio();
+        }
       });
     } catch (error) {
       if (state.playPending.get(element) === ticket) state.playPending.delete(element);
@@ -906,7 +1110,7 @@
       drift = audioTarget - audio.currentTime;
       const now = performance.now();
       if (useAudio && state.playing && !state.alignAudio && !video.seeking && !audio.seeking &&
-          Math.abs(drift) > .20 && now - state.lastAudioSeek >= 1000) state.alignAudio = true;
+          Math.abs(drift) > .10 && now - state.lastAudioSeek >= 250) state.alignAudio = true;
       if (state.alignAudio) {
         holdPlayback();
         if (audio.readyState === 0) return;
@@ -930,6 +1134,9 @@
       const rate = state.rate * clamp(1 + drift * .10, .98, 1.02);
       if (Math.abs(audio.playbackRate - rate) > .001) audio.playbackRate = rate;
       ensurePlaying(audio);
+      // Audio device startup can complete after the video is ready. Keep the
+      // video clock held until the voice play request has actually completed.
+      if (state.playPending.has(audio)) { if (!video.paused) video.pause(); return; }
     }
     ensurePlaying(media);
   }
@@ -967,6 +1174,8 @@
   function load(data) {
     clear("Loading video…");
     state.media = data; state.loading = true;
+    $("timelineOverlay").hidden = !state.timelinesVisible;
+    $("timelineToggle").setAttribute("aria-expanded", String(state.timelinesVisible));
     data.audioOffset = finite(data.audioOffset) ? data.audioOffset : 0;
     state.fullscreen = Boolean(data.fullScreen);
     state.captionStatus = data.captionStatus || "";
@@ -988,6 +1197,7 @@
     prepareTaken(data.objectiveEvents, data.objectiveEventStatus);
     prepareTone(data.tone, data.toneAudioShift);
     prepareGold(data.gold);
+    prepareLanes(data.lanes); preparePreparation(data.preparation);
     if (finite(data.videoSeek)) seekMedia(data.videoSeek);
     else if (finite(data.seek)) seekComms(data.seek);
     regularStatus();
@@ -997,13 +1207,16 @@
   // The desktop host waits for this acknowledgement before moving the browser.
   window.leagueReviewBeginMove = () => { state.movingHost = true; };
   function savePlayerPreferences() {
-    post({ type: "playerPreferences", preferences: { rate: state.rate, volume: state.volume, muted: state.muted, captions: state.captions, previewCommsVersion: 1, timelines: state.timelineSelection } });
+    post({ type: "playerPreferences", preferences: { rate: state.rate, volume: state.volume, muted: state.muted, captions: state.captions, previewCommsVersion: 1, timelineFeaturesVersion: 1, timelines: state.timelineSelection, timelinesVisible: state.timelinesVisible } });
   }
   function restorePlayerPreferences(p) {
     if (!p || typeof p !== "object") return;
     state.rate = [.5, .75, 1, 1.25, 1.5, 2].includes(p.rate) ? p.rate : 1;
     state.volume = finite(p.volume) ? clamp(p.volume, 0, 1) : .8;
-    state.timelineSelection = Array.isArray(p.timelines) ? p.timelines.map(t => t === "valence" ? "outlook" : t).filter(t => ["fights", "calls", "objectives", "gold", "outlook"].includes(t)) : ["fights", "calls", "objectives", "gold", "outlook"];
+    state.timelinesVisible = p.timelinesVisible === true;
+    $("timelineOverlay").hidden = !state.timelinesVisible || !hasMedia();
+    $("timelineToggle").setAttribute("aria-expanded", String(state.timelinesVisible));
+    state.timelineSelection = Array.isArray(p.timelines) ? p.timelines.map(t => t === "valence" ? "outlook" : t).filter(t => ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"].includes(t)) : ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"];
     for (const box of $("timelinePicker").querySelectorAll("input")) box.checked = timelineVisible(box.value);
     state.muted = p.muted === true;
     state.captions = p.previewCommsVersion >= 1 ? p.captions !== false : true;
@@ -1030,6 +1243,18 @@
         if (Array.isArray(data.objectiveCalls)) prepareObjectiveCalls(data.objectiveCalls);
         prepareTone(data.tone, data.toneAudioShift);
         renderObjectiveTimeline(); highlightObjectiveCall(); regularStatus(); break;
+      case "calls":
+        if (Array.isArray(data.objectiveCalls)) prepareObjectiveCalls(data.objectiveCalls);
+        if (data.tone) prepareTone(data.tone, data.toneAudioShift);
+        break;
+      case "timelines":
+        if (state.media) {
+          state.media.fightStatus = data.fightStatus || "";
+          prepareFights(data.fights); prepareTaken(data.objectiveEvents, data.objectiveEventStatus); prepareGold(data.gold);
+          prepareLanes(data.lanes); preparePreparation(data.preparation);
+        }
+        break;
+      case "preparation": preparePreparation(data.preparation); break;
       case "gold": if (state.media) { prepareGold(data.gold); } break;
       case "fights": if (state.media) { state.media.fightStatus = data.fightStatus || ""; prepareFights(data.fights); } break;
       case "pause": pause(); break;
@@ -1037,9 +1262,9 @@
       case "fullscreen": hideFightTooltip(); state.fullscreen = Boolean(data.value); updateFullscreen(); renderCaptions(true); break;
     }
   }
-  $("timelineToggle").addEventListener("click", () => {
+  $("timelineSettings").addEventListener("click", () => {
     const open = $("timelinePicker").hidden; closeFightList(); closeObjectiveList(); closeTakenList(); closeToneDetails(); hideFightTooltip();
-    $("timelinePicker").hidden = !open; $("timelineToggle").setAttribute("aria-expanded", String(open));
+    $("timelinePicker").hidden = !open; $("timelineSettings").setAttribute("aria-expanded", String(open));
   });
   for (const box of $("timelinePicker").querySelectorAll("input")) box.addEventListener("change", () => {
     state.timelineSelection = [...$("timelinePicker").querySelectorAll("input:checked")].map(e => e.value);
@@ -1048,10 +1273,11 @@
   });
   $("toneMarkers").addEventListener("pointermove", e => {
     const rect = e.currentTarget.getBoundingClientRect(), at = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1) * duration();
-    const cue = nearestOutlook(at); const text = cue ? toneDescription(cue) : "No speech estimate in this window";
+    const cue = nearestOutlook(at); const text = cue ? toneDescription(cue) : state.toneAnalyzed || state.tone.length
+      ? "Silence · neutral 50 (excluded from team average)" : "No speech estimate in this window";
     $("toneHint").textContent = text; $("toneReadout").textContent = text;
   });
-  $("toneMarkers").addEventListener("pointerleave", () => { $("toneHint").textContent = "0–100 · rolling audio context · silent windows are left blank · click to seek"; });
+  $("toneMarkers").addEventListener("pointerleave", () => { $("toneHint").textContent = "0–100 · 60s rolling average · silence returns to 50 · click to seek"; });
   $("toneMarkers").addEventListener("click", e => {
     const rect = e.currentTarget.getBoundingClientRect(); if (rect.width > 0) seekMedia(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration());
   });
@@ -1096,15 +1322,19 @@
     }
   });
   document.addEventListener("click", e => {
-    if (!e.target.closest("#timelinePicker,#timelineToggle")) closeTimelinePicker();
+    if (!e.target.closest("#timelinePicker,#timelineSettings")) closeTimelinePicker();
     if (!e.target.closest("#toneDetails,#toneToggle,.tone-segment")) closeToneDetails();
     if (!e.target.closest("#fightList,#fightListToggle,#fightTooltip")) closeFightList();
     if (!e.target.closest(".fight-marker,.fight-entry,#fightListToggle,#fightTooltip")) hideFightTooltip();
-    if (!e.target.closest("#objectiveList,#objectiveListToggle")) closeObjectiveList();
+    if (!e.target.closest("#objectiveList,#objectiveListToggle,.objective-marker")) closeObjectiveList();
     if (!e.target.closest("#takenList,#takenListToggle,.taken-marker")) closeTakenList();
   });
   $("objectiveListToggle").addEventListener("click", () => {
     const open = $("objectiveList").hidden;
+    for (const entry of $("objectiveList").querySelectorAll("[data-objective]")) entry.hidden = false;
+    const heading = $("objectiveList").querySelector(".fight-list-heading");
+    if (heading) heading.textContent = "Calls · recording time · click to jump";
+    for (const marker of $("objectiveMarkers").querySelectorAll("[aria-expanded]")) marker.setAttribute("aria-expanded", "false");
     if (open) {
       closeTakenList(); closeFightList(); hideFightTooltip();
     }
@@ -1133,7 +1363,9 @@
   $("fullscreen").addEventListener("click", () => post({ type: "fullscreen" }));
   document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
-      if (!$("timelinePicker").hidden) { closeTimelinePicker(); $("timelineToggle").focus(); }
+      if (!$("clipPanel").hidden) { $("clipPanel").hidden = true; $("clipToggle").focus(); return; }
+      if (!$("timelineOverlay").hidden && $("timelinePicker").hidden) { toggleTimelines(false); return; }
+      if (!$("timelinePicker").hidden) { closeTimelinePicker(); $("timelineSettings").focus(); }
       else if (!$("toneDetails").hidden) { closeToneDetails(); $("toneToggle").focus(); }
       else if (!$("takenList").hidden) closeTakenList(true);
       else if (!$("objectiveList").hidden) closeObjectiveList(true);
@@ -1142,6 +1374,7 @@
       else if (state.fullscreen) post({ type: "fullscreen" });
       return;
     }
+    if (!e.target.closest("input,select,textarea") && e.code === "KeyT") { e.preventDefault(); toggleTimelines(); return; }
     if (e.target.closest("input,select,button,#toneMarkers")) return;
     if (e.code === "Space") { e.preventDefault(); togglePlay(); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); seekMedia(master().currentTime - 5); }

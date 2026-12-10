@@ -23,6 +23,9 @@ internal sealed class VideoReviewControl : UserControl
     private IReadOnlyList<VideoObjectiveCue> objectiveCalls = [];
     private VideoFightTimeline fightTimeline = new([], "");
     private VideoObjectiveEventsTimeline objectiveEvents = new([], "");
+    private LaneTimeline lanes = new([], "");
+    private ObjectivePreparationReport preparation = new([], "");
+    private bool exportingClip;
     private VideoGoldTimeline gold = new([], "");
     private VideoCommsTone tone = new([], "Select Transcribe to add Comms Tone.");
     private string? gamePath;
@@ -91,7 +94,7 @@ internal sealed class VideoReviewControl : UserControl
                 var recording = VideoReviewMedia.Read(path);
                 var fights = recording.VideoPath is null ? new VideoFightTimeline([], "") : VideoFightTimeline.Read(path);
                 var objectives = recording.VideoPath is null ? new VideoObjectiveEventsTimeline([], "") : VideoObjectiveEventsTimeline.Read(path);
-                return (Media: recording, Fights: fights, Objectives: objectives, Gold: VideoGoldTimeline.Read(path));
+                return (Media: recording, Fights: fights, Objectives: objectives, Gold: VideoGoldTimeline.Read(path), Lanes: ReadVideoLanes(path));
             });
             await EnsurePlayerAsync();
             var result = await read;
@@ -101,6 +104,7 @@ internal sealed class VideoReviewControl : UserControl
             fightTimeline = result.Fights;
             objectiveEvents = result.Objectives;
             gold = result.Gold;
+            lanes = result.Lanes;
             Debug.WriteLine($"Video review timing: capture offset {loaded.AudioOffset:F3}s; " +
                 $"voice correction {loaded.ReviewTiming.AudioCorrectionSeconds:F3}s; " +
                 $"WAV shift {loaded.ReviewTiming.AudioTimelineShiftSeconds:F3}s. {loaded.TimingNote}");
@@ -131,6 +135,8 @@ internal sealed class VideoReviewControl : UserControl
         fightTimeline = new([], "");
         objectiveEvents = new([], "");
         gold = new([], "");
+        lanes = new([], "");
+        preparation = new([], "");
         tone = new([], "Select Transcribe to add Comms Tone.");
         transcriptTimelineShift = 0;
         pendingSeek = null;
@@ -160,6 +166,43 @@ internal sealed class VideoReviewControl : UserControl
             captionAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - transcriptTimelineShift });
     }
 
+    internal void SetCalls(string path, IReadOnlyList<VideoObjectiveCue> calls, VideoCommsTone? commsTone = null)
+    {
+        if (IsDisposed || Disposing || !string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase)) return;
+        objectiveCalls = calls;
+        if (commsTone is not null) tone = commsTone;
+        if (media is not null) Post(new { type = "calls", objectiveCalls, tone,
+            toneAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - tone.AudioTimelineShiftSeconds });
+    }
+
+    internal void SetPreparation(string path, ObjectivePreparationReport value)
+    {
+        if (IsDisposed || !string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase)) return;
+        preparation = value;
+        if (media is not null) Post(new { type = "preparation", preparation = PreparationForVideo() });
+    }
+    private ObjectivePreparationReport PreparationForVideo()
+    {
+        if (gamePath is null || !TryVideoShift(gamePath, out double shift))
+            return new([], "Preparation positions need saved game/video capture timing.");
+        return preparation with { Windows = preparation.Windows.Select(w => w with
+            { Start = w.Start + shift, End = w.End + shift, Spawn = w.Spawn + shift }).ToArray() };
+    }
+    private static bool TryVideoShift(string path, out double shift)
+    {
+        shift = 0;
+        try
+        {
+            if (!File.Exists(path + "_MediaTiming.json")) return false;
+            var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(path + "_MediaTiming.json"),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return MediaTimelineOrigins.TryGameToVideoShift(timing, path, out shift, out _);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return false; }
+    }
+    private static LaneTimeline ReadVideoLanes(string path) => TryVideoShift(path, out double shift)
+        ? LaneMatchups.Read(path).OnVideoClock(shift) : new([], "Lane positions need saved game/video capture timing.");
+
     internal void SeekToComms(double seconds)
     {
         if (!double.IsFinite(seconds) || seconds < 0) return;
@@ -178,6 +221,21 @@ internal sealed class VideoReviewControl : UserControl
         if (IsDisposed || Disposing || !string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase)) return;
         gold = value;
         if (media is not null) Post(new { type = "gold", gold });
+    }
+    internal async Task RefreshTimelinesAsync(string path)
+    {
+        if (IsDisposed || Disposing || !string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase)) return;
+        int request = revision;
+        var value = await Task.Run(() => (Gold: VideoGoldTimeline.Read(path),
+            Fights: VideoFightTimeline.Read(path), Objectives: VideoObjectiveEventsTimeline.Read(path), Lanes: ReadVideoLanes(path)));
+        if (IsDisposed || Disposing || request != revision || !string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase)) return;
+        gold = value.Gold;
+        lanes = value.Lanes;
+        fightTimeline = value.Fights;
+        objectiveEvents = value.Objectives;
+        if (media is not null) Post(new { type = "timelines", gold, lanes, preparation = PreparationForVideo(),
+            fights = FightsForPlayer(), fightStatus = fightTimeline.Status,
+            objectiveEvents = objectiveEvents.Events, objectiveEventStatus = objectiveEvents.Status });
     }
     internal void RefreshFightPortraits()
     {
@@ -253,7 +311,17 @@ internal sealed class VideoReviewControl : UserControl
                 Directory.CreateDirectory(Path.GetDirectoryName(portPath)!);
                 File.WriteAllText(portPath, new Uri(mediaServer.Origin).Port.ToString(CultureInfo.InvariantCulture));
             }
-            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
+            var preferences = new AppPreferences();
+            try { preferences = PreferenceFiles.Load<AppPreferences>("app-settings.json"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            { Log?.Invoke("Could not read video rendering preferences: " + ex.Message); }
+            var options = new CoreWebView2EnvironmentOptions();
+            if (preferences.Rendering?.UseHardwarePlayback == false)
+            {
+                options.AdditionalBrowserArguments = "--disable-gpu";
+                Log?.Invoke("Video review is using software rendering for GPU troubleshooting.");
+            }
+            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData, options: options);
             if (IsDisposed || Disposing) return;
             await browser.EnsureCoreWebView2Async(environment);
             if (IsDisposed || Disposing) return;
@@ -320,6 +388,9 @@ internal sealed class VideoReviewControl : UserControl
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { Log?.Invoke("Player preferences could not be saved: " + ex.Message); }
             }
+            else if (type == "exportClip" && json.RootElement.TryGetProperty("start", out var clipStart) &&
+                json.RootElement.TryGetProperty("end", out var clipEnd) && clipStart.TryGetDouble(out double start) &&
+                clipEnd.TryGetDouble(out double end)) _ = ExportClipAsync(start, end);
             else if (type == "fullscreen") FullScreenRequested?.Invoke(this, EventArgs.Empty);
             else if (type == "error" && json.RootElement.TryGetProperty("message", out var detail))
                 Log?.Invoke("Video review: " + detail.GetString());
@@ -341,7 +412,7 @@ internal sealed class VideoReviewControl : UserControl
             media.AudioOffset, media.TimingNote, media.StorageKey, cues, objectiveCalls, captionStatus, fullScreen,
             fights = FightsForPlayer(), fightStatus = fightTimeline.Status,
             objectiveEvents = objectiveEvents.Events, objectiveEventStatus = objectiveEvents.Status,
-            gold,
+            gold, lanes, preparation = PreparationForVideo(),
             tone, toneAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - tone.AudioTimelineShiftSeconds,
             seek = pendingSeek, videoSeek,
             audioCorrection = media.ReviewTiming.AudioCorrectionSeconds,
@@ -349,6 +420,39 @@ internal sealed class VideoReviewControl : UserControl
             captionAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - transcriptTimelineShift,
         });
         pendingSeek = null;
+    }
+
+    private async Task ExportClipAsync(double start, double end)
+    {
+        if (exportingClip || media is not { VideoPath: not null, AudioPath: not null } selected) return;
+        if (!double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end <= start) return;
+        using var dialog = new SaveFileDialog { Title = "Export clip with comms", Filter = "MP4 video|*.mp4",
+            DefaultExt = "mp4", AddExtension = true, OverwritePrompt = true,
+            FileName = Path.GetFileName(selected.GamePath) + $"_Clip_{(int)start}-{(int)end}.mp4" };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        exportingClip = true;
+        using var cts = new CancellationTokenSource();
+        using var progress = new Form { Text = "Exporting clip", Size = new Size(410, 150), StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            BackColor = AppTheme.Surface, ForeColor = AppTheme.Text };
+        var label = new Label { Text = "Exporting video with synchronized comms…", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+        var cancel = new Button { Text = "Cancel", Dock = DockStyle.Bottom, Height = 35 };
+        cancel.Click += (_, _) => { cancel.Enabled = false; cts.Cancel(); };
+        bool finished = false;
+        progress.FormClosing += (_, e) => { if (!finished) { e.Cancel = true; cts.Cancel(); } };
+        progress.Controls.Add(label); progress.Controls.Add(cancel);
+        var owner = FindForm();
+        if (owner is not null) progress.Show(owner); else progress.Show();
+        try
+        {
+            await GameClipExporter.ExportAsync(selected, dialog.FileName, start, end, cts.Token);
+            Log?.Invoke("Clip exported: " + dialog.FileName);
+            if (!IsDisposed) MessageBox.Show(this, "Clip saved to " + dialog.FileName, "Clip exported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (OperationCanceledException) { Log?.Invoke("Clip export canceled."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
+        { if (!IsDisposed) MessageBox.Show(this, ex.Message, "Clip export", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        finally { finished = true; progress.Close(); exportingClip = false; }
     }
 
     private void Post(object value)

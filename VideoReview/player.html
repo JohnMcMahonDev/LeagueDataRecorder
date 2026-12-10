@@ -11,7 +11,7 @@
 <body>
   <main id="player" aria-label="Game video and voice comms">
     <header><span id="title">Video review</span><span class="badge">VIDEO + COMMS</span></header>
-    <div id="stage" tabindex="0" aria-label="Video. Space to play, arrow keys to seek, F for fullscreen.">
+    <div id="stage" tabindex="0" aria-label="Video. Space to play, arrow keys to seek, F for fullscreen, T for timelines.">
       <video id="video" preload="auto" playsinline disablepictureinpicture></video>
       <audio id="audio" preload="auto"></audio>
       <div id="empty"><strong id="emptyTitle">Select a recording</strong><span id="emptyDetail">Play the video with synchronized voice comms.</span></div>
@@ -21,9 +21,8 @@
         <span id="objectivePortrait"></span>
         <div class="objective-content"><div class="speaker"><strong id="objectiveBy"></strong></div><strong id="objectiveLabel"></strong></div>
       </div>
-    </div>
-    <div id="status" role="status">Select a recording to play its video.</div>
-    <div class="controls">
+      <div id="timelineOverlay" role="region" aria-label="Review timelines" hidden>
+        <div class="overlay-heading"><strong>Timelines</strong><span>T to toggle · Escape to close</span><button id="closeTimelines" type="button" aria-label="Close timelines">Close</button></div>
       <div id="fightTimeline" class="fight-timeline" hidden>
         <button id="fightListToggle" type="button" aria-expanded="false" aria-controls="fightList" title="Show all estimated fights">Fights ▾</button>
         <div id="fightMarkers" role="group" aria-label="Estimated fights. Score: allies–enemies. Green and red show each team's share of kills; gray means unknown. Hover or focus for champions; click to seek."></div>
@@ -32,11 +31,11 @@
       <div id="fightList" role="region" aria-label="Estimated fights by game time" hidden></div>
       <div id="fightTooltip" role="tooltip" hidden></div>
       <div id="objectiveTimeline" class="objective-timeline" hidden>
-        <button id="objectiveListToggle" type="button" aria-expanded="false" aria-controls="objectiveList" title="Show objective calls">Calls ▾</button>
-        <div id="objectiveMarkers" role="group" aria-label="Objective calls shown as purple diamonds. Click to seek and display the call."></div>
+        <button id="objectiveListToggle" type="button" aria-expanded="false" aria-controls="objectiveList" title="Show objective, summoner spell and tracking calls">Calls ▾</button>
+        <div id="objectiveMarkers" role="group" aria-label="Objective, summoner spell and tracking calls. Click a call to seek, or a numbered group to choose a call."></div>
         <span id="objectiveCount"></span>
       </div>
-      <div id="objectiveList" role="region" aria-label="Objective calls by recording time" hidden></div>
+      <div id="objectiveList" role="region" aria-label="Comms calls by recording time" hidden></div>
       <div id="takenTimeline" class="taken-timeline" hidden>
         <button id="takenListToggle" type="button" aria-expanded="false" aria-controls="takenList" title="Recorded objective captures and structure destructions">Objectives ▾</button>
         <div id="takenMarkers" role="group" aria-label="Recorded objectives shown as pictograms. Green border: allied; red: enemy; gold: unknown. Click to seek or open Objectives for names and times."></div>
@@ -52,19 +51,43 @@
         <button id="toneToggle" type="button" aria-expanded="false" aria-controls="toneDetails" title="Estimated team Outlook across the game">Outlook ▾</button>
         <div id="toneMarkers" role="slider" tabindex="0" aria-label="Team Outlook graph. Click or use arrow keys to seek."></div>
         <span id="toneNow" aria-label="Current estimated tone">—</span>
-        <span id="toneHint">0–100 · smoothed between measured windows · dots preserve highs and lows · click to seek</span>
+        <span id="toneHint">0–100 · 60s rolling average · silence returns to 50 · click to seek</span>
       </div>
       <div id="toneDetails" role="region" aria-label="Comms tone details" hidden>
         <strong>Team Outlook</strong><p id="toneBaseline"></p><span class="tone-estimate">Estimated from voice audio</span>
         <div class="tone-legend"><span class="tone-negative">Lower</span><span>50 / 100</span><span class="tone-positive">Higher</span></div>
-        <p>Each five-second window averages each measured player's vocal tone, then averages those players equally. The graph uses a shape-preserving smooth curve through the measurements, with a fixed 0–100 scale and gaps across long unmeasured periods. Missing players are excluded. Personal general Outlook scores are saved independently and shown in Comms analysis and Analysis.</p>
+        <p>Team Outlook estimates vocal tone from the combined comms audio, including overlapping speech. The graph averages measured estimates over the preceding 60 seconds and updates every five seconds. Silence displays at the middle (50) and is excluded from the team average. The fixed 0–100 scale shows sustained trends; scores describe vocal tone, not verified player feelings.</p>
         <p id="toneReadout">Hover or focus a segment for its scores. Click to listen.</p>
         <p id="toneStatus"></p>
       </div>
+      <section id="preparationTimeline" hidden aria-label="Objective preparation windows">
+        <div class="track-heading">Objective preparation <span id="preparationHint">First mention → capture · line = spawn</span></div>
+        <div id="preparationRows"></div>
+      </section>
+      <section id="laneTimeline" hidden aria-label="Lane matchup histories">
+        <div class="track-heading"><label for="laneMetric">Lane matchups</label>
+          <select id="laneMetric"><option value="gold">Gold difference</option><option value="cs">CS difference</option><option value="xp">XP difference</option></select>
+        </div>
+        <div id="laneRows"></div><p id="laneHint"></p>
+      </section>
+      </div>
+      <div id="clipPanel" role="dialog" aria-label="Export clip with comms" hidden>
+        <div class="overlay-heading"><strong>Export clip with comms</strong><button id="closeClip" type="button">Close</button></div>
+        <p>Times use the video clock. Export includes the saved voice comms.</p>
+        <label>Start <input id="clipStart" type="text" inputmode="decimal" aria-label="Clip start, minutes:seconds"><button id="markClipStart" type="button">Use playhead</button></label>
+        <label>End <input id="clipEnd" type="text" inputmode="decimal" aria-label="Clip end, minutes:seconds"><button id="markClipEnd" type="button">Use playhead</button></label>
+        <p id="clipError" role="status"></p><button id="exportClip" type="button" class="primary">Export MP4…</button>
+      </div>
+
+    </div>
+    <div id="status" role="status">Select a recording to play its video.</div>
+    <div class="controls">
       <fieldset id="timelinePicker" hidden><legend>Visible timelines</legend>
         <label><input type="checkbox" value="fights" checked> Fights</label>
         <label><input type="checkbox" value="calls" checked> Calls</label>
         <label><input type="checkbox" value="objectives" checked> Objectives</label>
+        <label><input type="checkbox" value="preparation" checked> Preparation</label>
+        <label><input type="checkbox" value="lanes" checked> Lane matchups</label>
         <label><input type="checkbox" value="gold" checked> Gold</label>
         <label><input type="checkbox" value="outlook" checked> Outlook</label>
       </fieldset>
@@ -77,7 +100,9 @@
         <button id="mute" type="button" aria-label="Mute voice audio" aria-pressed="false">Sound</button>
         <input id="volume" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Volume">
         <span class="spacer"></span>
-        <button id="timelineToggle" type="button" aria-expanded="false" aria-controls="timelinePicker">Timelines</button>
+        <button id="timelineToggle" type="button" aria-expanded="false" aria-controls="timelineOverlay" title="Show timelines over the video (T)">Timelines (T)</button>
+        <button id="timelineSettings" type="button" aria-expanded="false" aria-controls="timelinePicker">Tracks</button>
+        <button id="clipToggle" type="button" disabled>Clip</button>
         <button id="comms" type="button" aria-pressed="true" title="Show or hide speech cards">Comms</button>
         <button id="fullscreen" type="button" title="Fullscreen (F). Escape to return." aria-label="Enter fullscreen">Expand</button>
       </div>

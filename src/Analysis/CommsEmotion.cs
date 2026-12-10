@@ -35,7 +35,7 @@ public static partial class TranscribeAudio
                 && (modelHash is null || saved!.ModelSha256 == modelHash))
             {
                 await CommsOutlook.SaveForTranscriptAsync(gamePath, transcript, saved!, cancellationToken).ConfigureAwait(false);
-                log?.Invoke($"Team Outlook is current ({saved!.WindowSeconds}s context); keeping the existing emotion analysis.");
+                log?.Invoke($"Team Outlook is current ({saved!.WindowSeconds}s context); keeping the existing emotion analysis ({saved.Engine}).");
                 return new(reportPath, false, null);
             }
             if (modelHash is null)
@@ -158,19 +158,30 @@ internal static partial class CommsEmotion
         var ranges = SpeechRanges(transcript, audioShift - transcript.AudioTimelineShiftSeconds, wave.Duration);
         var plan = TeamWindows(ranges, wave.Duration, options.WindowSeconds);
         var windows = new List<EmotionWindow>();
+        string provider = "not run (no speech windows)";
         // Silence-only/empty transcripts are a completed empty analysis, never a neutral mood.
         if (plan.Count > 0)
         {
             log?.Invoke($"Analyzing team Outlook with {options.WindowSeconds}s rolling audio context, updated every {CommsEmotionReport.StepSeconds}s ({plan.Count} windows)…");
-            log?.Invoke("Loading audEERING emotion model (ONNX Runtime, CPU)…");
-            using var sessionOptions = new SessionOptions
-            {
-                GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-                IntraOpNumThreads = options.CpuThreads > 0 ? options.CpuThreads : Math.Clamp(Environment.ProcessorCount / 2, 1, 8),
-                InterOpNumThreads = 1,
-                ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
-            };
+            windows = CommsEmotionAcceleration.WithCpuFallback(options, AnalyzeWindows, log, token, out provider);
+        }
+        token.ThrowIfCancellationRequested();
+        return new() { Complete = true, ModelSha256 = modelHash, AudioStamp = audioStamp,
+            Engine = "audEERING wav2vec2 / ONNX Runtime " + provider,
+            RequestedDeviceMode = options.DeviceMode, GpuDevice = options.GpuDevice,
+            SpeechFingerprint = fingerprint, AudioTimelineShiftSeconds = audioShift, DurationSeconds = wave.Duration,
+            WindowSeconds = options.WindowSeconds, Windows = windows };
+
+        List<EmotionWindow> AnalyzeWindows(bool useGpu)
+        {
+            token.ThrowIfCancellationRequested();
+            var estimates = new List<EmotionWindow>();
+            using var sessionOptions = CommsEmotionAcceleration.CreateSessionOptions(options, useGpu);
             using var session = new InferenceSession(modelPath, sessionOptions);
+            token.ThrowIfCancellationRequested();
+            log?.Invoke(useGpu
+                ? $"Outlook backend: DirectML GPU adapter {options.GpuDevice} enabled; unsupported operations may use CPU."
+                : "Outlook backend: CPU.");
             // Official Zenodo 1.1.0 export. Its graph ALREADY includes waveform normalization.
             // Do not normalize again or feed Hugging Face/PyTorch weights to this adapter.
             if (session.InputMetadata.Count != 1 || !session.InputMetadata.TryGetValue("signal", out var input)
@@ -192,14 +203,11 @@ internal static partial class CommsEmotion
                 if (scores.Length != 3 || scores.Any(s => !float.IsFinite(s)))
                     throw new InvalidDataException("Emotion model did not return three finite regression scores.");
                 // The official graph emits A/D/V; persist only team valence.
-                windows.Add(new(window.Start, window.End, window.SpeechSeconds, scores[2]));
+                estimates.Add(new(window.Start, window.End, window.SpeechSeconds, scores[2]));
                 if (++analyzed % 20 == 0) log?.Invoke($"Analyzing team Outlook… {analyzed}/{plan.Count} windows ({options.WindowSeconds}s context)");
             }
+            return estimates;
         }
-        token.ThrowIfCancellationRequested();
-        return new() { Complete = true, ModelSha256 = modelHash, AudioStamp = audioStamp,
-            SpeechFingerprint = fingerprint, AudioTimelineShiftSeconds = audioShift, DurationSeconds = wave.Duration,
-            WindowSeconds = options.WindowSeconds, Windows = windows };
     }
 
     private static IDisposableReadOnlyCollection<DisposableNamedOnnxValue> Run(InferenceSession session,
@@ -279,12 +287,16 @@ public sealed record EmotionInferenceOptions
     public string ModelPath { get; init; } = AssetPaths.Resolve("models/emotion/audeering/model.onnx");
     public bool ForceRegenerate { get; init; }
     public int CpuThreads { get; init; }
+    public EmotionDeviceMode DeviceMode { get; init; } = EmotionDeviceMode.Auto;
+    public int GpuDevice { get; init; }
     public int WindowSeconds { get; init; } = 20;
 
     internal void Validate()
     {
         if (WindowSeconds is < 5 or > 60)
             throw new ArgumentException("Emotion context window must be from 5 to 60 seconds.");
+        if (!Enum.IsDefined(DeviceMode)) throw new ArgumentException("Unknown outlook inference device mode.");
+        if (GpuDevice < 0) throw new ArgumentException("Outlook GPU adapter cannot be negative.");
         if (CpuThreads < 0) throw new ArgumentException("Emotion CPU threads cannot be negative.");
     }
 }
@@ -301,6 +313,8 @@ public sealed class CommsEmotionReport
     public const int StepSeconds = 5;
     public int Version { get; init; } = CurrentVersion;
     public string Engine { get; init; } = "audEERING wav2vec2 / ONNX Runtime CPU";
+    public EmotionDeviceMode? RequestedDeviceMode { get; init; }
+    public int GpuDevice { get; init; }
     public string Model { get; init; } = "w2v2-L-robust-12.6bc4a7fd-1.1.0";
     public string ModelSha256 { get; init; } = "";
     public string AudioStamp { get; init; } = "";

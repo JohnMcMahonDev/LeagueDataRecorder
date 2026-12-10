@@ -31,6 +31,7 @@ internal sealed class GameSharingDialog : Form
     private readonly RowStyle approvalsRow = new(SizeType.Absolute, 0);
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 5000 };
     private bool rebinding;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool Busy { get; private set; }
     private GameShareEntry? Selected => shares.CurrentRow?.Tag as GameShareEntry;
 
