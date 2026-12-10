@@ -21,7 +21,7 @@ public partial class Form1
         var speechPage = WorkspacePage("Speech");
         var analysisPage = WorkspacePage("Analysis");
         var devicePage = WorkspacePage("Devices");
-        var renderingPage = WorkspacePage("Rendering");
+        var renderingPage = WorkspacePage("Video");
         settingsTabs.TabPages.AddRange([speechPage, analysisPage, renderingPage, devicePage]);
         InitializeRenderingSettings(renderingPage);
 
@@ -40,7 +40,7 @@ public partial class Form1
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(devicesTitle, 0, 0);
-        root.Controls.Add(SectionNavigation(settingsTabs, (speechPage, "Speech"), (analysisPage, "Analysis"), (renderingPage, "Rendering"), (devicePage, "Devices")), 0, 1);
+        root.Controls.Add(SectionNavigation(settingsTabs, (speechPage, "Speech"), (analysisPage, "Analysis"), (renderingPage, "Video"), (devicePage, "Devices")), 0, 1);
         root.Controls.Add(settingsTabs, 0, 2);
         devicesPageTab.Controls.Add(root);
 

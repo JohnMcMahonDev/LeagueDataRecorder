@@ -23,6 +23,9 @@ namespace League_Data_Recorder
 
         private readonly object videoTimingLock = new();
         public VideoRenderingSettings RenderingSettings { get; set; } = new();
+        public string? NativeLogPath { get; private set; }
+        public string CaptureDescription { get; private set; } = "League window";
+        internal static string DiagnosticLogDirectory => PreferenceFiles.PathFor("Logs");
         private double? firstFrameReadyClockSeconds;
         private double? fileStartClockSeconds;
         private double? previousFrameClockSeconds;
@@ -66,16 +69,27 @@ namespace League_Data_Recorder
                     "Video recording is already active or stopping.");
 
             var settings = RenderingSettings.Validate();
+            NativeLogPath = null;
+            var (source, description) = CreateCaptureSource(gameWindow, settings);
+            CaptureDescription = description;
+            if (settings.EnableDiagnostics)
+            {
+                try
+                {
+                    Directory.CreateDirectory(DiagnosticLogDirectory);
+                    NativeLogPath = Path.Combine(DiagnosticLogDirectory,
+                        $"video-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}-{Guid.NewGuid():N}.log");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { AppDiagnostics.Record("Detailed video logging unavailable: " + ex.Message); }
+            }
             var options = new RecorderOptions
             {
                 SourceOptions = new SourceOptions
                 {
                     RecordingSources =
                     {
-                        new WindowRecordingSource(gameWindow)
-                        {
-                            IsBorderRequired = false
-                        }
+                        source
                     }
                 },
 
@@ -84,10 +98,21 @@ namespace League_Data_Recorder
                     Framerate = settings.Framerate,
                     IsFixedFramerate = settings.FixedFramerate,
                     Bitrate = settings.Bitrate,
+                    Quality = settings.Quality,
                     Encoder = new H264VideoEncoder
                     {
-                        EncoderProfile = H264Profile.Main,
-                        BitrateMode = H264BitrateControlMode.CBR
+                        EncoderProfile = settings.Profile switch
+                        {
+                            VideoH264Profile.High => H264Profile.High,
+                            VideoH264Profile.Baseline => H264Profile.Baseline,
+                            _ => H264Profile.Main
+                        },
+                        BitrateMode = settings.RateControl switch
+                        {
+                            VideoRateControl.VariableBitrate => H264BitrateControlMode.UnconstrainedVBR,
+                            VideoRateControl.Quality => H264BitrateControlMode.Quality,
+                            _ => H264BitrateControlMode.CBR
+                        }
                     },
                     IsHardwareEncodingEnabled = UseHardwareEncoding,
                     IsLowLatencyEnabled = settings.LowLatency,
@@ -106,7 +131,15 @@ namespace League_Data_Recorder
 
                 LogOptions = new LogOptions
                 {
-                    IsLogEnabled = false
+                    IsLogEnabled = NativeLogPath is not null,
+                    LogFilePath = NativeLogPath ?? string.Empty,
+                    LogSeverityLevel = ScreenRecorderLib.LogLevel.Debug
+                },
+
+                MouseOptions = new MouseOptions
+                {
+                    IsMousePointerEnabled = settings.CaptureCursor,
+                    IsMouseClicksDetected = false
                 },
 
                 AudioOptions = new AudioOptions
@@ -191,6 +224,28 @@ namespace League_Data_Recorder
                 BeginStop(newRecorder, finished);
                 throw;
             }
+        }
+
+        private static (RecordingSourceBase Source, string Description) CreateCaptureSource(
+            IntPtr gameWindow, VideoRenderingSettings settings)
+        {
+            if (settings.CaptureMethod == VideoCaptureMethod.Window)
+                return (new WindowRecordingSource(gameWindow)
+                {
+                    IsBorderRequired = false,
+                    IsCursorCaptureEnabled = settings.CaptureCursor
+                }, "League window (Windows capture)");
+
+            // Resolve the monitor at capture start so moving League between
+            // monitors before a game does not select the wrong display.
+            string deviceName = Screen.FromHandle(gameWindow).DeviceName;
+            bool duplication = settings.CaptureMethod == VideoCaptureMethod.MonitorDesktopDuplication;
+            return (new DisplayRecordingSource(deviceName)
+            {
+                RecorderApi = duplication ? RecorderApi.DesktopDuplication : RecorderApi.WindowsGraphicsCapture,
+                IsBorderRequired = false,
+                IsCursorCaptureEnabled = settings.CaptureCursor
+            }, $"League monitor {deviceName} ({(duplication ? "desktop duplication" : "Windows capture")})");
         }
 
         private Task<(string? FilePath, string? Error)> BeginStop(Recorder activeRecorder,

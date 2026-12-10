@@ -518,7 +518,12 @@ public partial class Form1 : Form
             currentVideoPath = videoPath;
 
             _recordApplicationVideo.UseHardwareEncoding = hardwareVideoCheckbox.Checked && !softwareVideoFallback;
-            _recordApplicationVideo.RenderingSettings = ReadVideoRenderingSettings();
+            // A startup fallback must use the same capture/quality settings as
+            // its hardware attempt, even if the settings page has since changed.
+            if (!softwareVideoFallback)
+                _recordApplicationVideo.RenderingSettings = ReadVideoRenderingSettings();
+            if (_recordApplicationVideo.RenderingSettings.EnableDiagnostics)
+                AppendToLog("Video recording settings: " + System.Text.Json.JsonSerializer.Serialize(_recordApplicationVideo.RenderingSettings));
             videoReview?.Pause();
             _recordApplicationVideo.StartVideoRecording(gameWindow, videoPath);
 
@@ -526,12 +531,20 @@ public partial class Form1 : Form
                 _recordApplicationVideo.UseHardwareEncoding, videoPath);
 
             var rendering = _recordApplicationVideo.RenderingSettings;
-            AppendToLog($"Video capture requested ({rendering.Height}p, up to {rendering.Framerate} fps, {rendering.Bitrate / 1_000_000d:0.#} Mbps, " +
-                $"{(_recordApplicationVideo.UseHardwareEncoding ? "hardware" : "software")} H.264 encoding).");
+            string rate = rendering.RateControl == VideoRateControl.Quality
+                ? $"quality {rendering.Quality}/100"
+                : $"{rendering.Bitrate / 1_000_000d:0.#} Mbps {rendering.RateControl}";
+            AppendToLog($"Video capture requested ({_recordApplicationVideo.CaptureDescription}; " +
+                $"{rendering.Height}p, up to {rendering.Framerate} fps, {rate}, " +
+                $"{(_recordApplicationVideo.UseHardwareEncoding ? "hardware requested" : "software")} H.264 {rendering.Profile}).");
+            if (_recordApplicationVideo.NativeLogPath is { } nativeLog)
+                AppendToLog("Detailed video log: " + nativeLog);
         }
         catch (Exception ex)
         {
             AppendToLog($"Could not start video: {ex.Message}");
+            if (_recordApplicationVideo.NativeLogPath is { } nativeLog)
+                AppendToLog("Detailed video log: " + nativeLog);
             if (_recordApplicationVideo.Completion is { } failed)
                 _ = ObserveVideoResultAsync(failed, currentGameData,
                     _recordApplicationVideo.UseHardwareEncoding, currentVideoPath!);
@@ -547,7 +560,7 @@ public partial class Form1 : Form
         if (IsDisposed || Disposing || result.Error is null) return;
         AppendToLog($"Video recording failed: {result.Error}");
         if (hardwareEncoding && _recordApplicationVideo.FrameCount > 0 && ReferenceEquals(currentGameData, recordingGame))
-            AppendToLog("Hardware video encoding stopped after recording began. Try CPU compatibility in Settings → Rendering for the next recording.");
+            AppendToLog("Hardware video encoding stopped after recording began. Try another capture method or CPU compatibility in Settings → Video for the next recording.");
 
         // Retry only a hardware startup failure. Restarting after frames were
         // recorded would discard gameplay and silently change the file origin.
@@ -555,6 +568,11 @@ public partial class Form1 : Form
             !ReferenceEquals(currentGameData, recordingGame) ||
             !ReferenceEquals(_recordApplicationVideo.Completion, completion) ||
             !recordingSession || stoppingSession) return;
+        if (!_recordApplicationVideo.RenderingSettings.AllowSoftwareFallback)
+        {
+            AppendToLog("Automatic CPU video fallback is disabled. Audio and game data recording will continue if enabled. Change recording options in Settings → Video before the next recording.");
+            return;
+        }
         try
         {
             await _recordApplicationVideo.StopVideoRecordingAsync();

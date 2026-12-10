@@ -72,6 +72,13 @@ public partial class Form1
         videoBitrateInput.ValueChanged += Changed;
         videoFixedFramerateInput.CheckedChanged += Changed;
         videoLowLatencyInput.CheckedChanged += Changed;
+        videoCaptureMethodInput.SelectedIndexChanged += Changed;
+        videoRateControlInput.SelectedIndexChanged += Changed;
+        videoQualityInput.ValueChanged += Changed;
+        videoProfileInput.SelectedIndexChanged += Changed;
+        videoCursorInput.CheckedChanged += Changed;
+        videoFallbackInput.CheckedChanged += Changed;
+        videoDiagnosticsInput.CheckedChanged += Changed;
         videoHardwarePlaybackInput.CheckedChanged += Changed;
         videoPauseBackgroundInput.CheckedChanged += Changed;
         appPreferencesLoaded = true;
