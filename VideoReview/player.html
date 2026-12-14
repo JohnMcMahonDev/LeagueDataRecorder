@@ -10,7 +10,7 @@
 </head>
 <body>
   <main id="player" aria-label="Game video and voice comms">
-    <header><span id="title">Video review</span><span class="badge">VIDEO + COMMS</span></header>
+    <header><span id="title">Video review</span><span class="badge">SPACE · PLAY &nbsp; / &nbsp; ← → · SEEK</span></header>
     <div id="stage" tabindex="0" aria-label="Video. Space to play, arrow keys to seek, F for fullscreen, T for timelines.">
       <video id="video" preload="auto" playsinline disablepictureinpicture></video>
       <audio id="audio" preload="auto"></audio>
@@ -21,8 +21,12 @@
         <span id="objectivePortrait"></span>
         <div class="objective-content"><div class="speaker"><strong id="objectiveBy"></strong></div><strong id="objectiveLabel"></strong></div>
       </div>
-      <div id="timelineOverlay" role="region" aria-label="Review timelines" hidden>
-        <div class="overlay-heading"><strong>Timelines</strong><span>T to toggle · Escape to close</span><button id="closeTimelines" type="button" aria-label="Close timelines">Close</button></div>
+      <div id="timelineOverlay" data-view="compact" role="region" aria-label="Review timelines" hidden>
+        <div class="overlay-heading"><strong>Timelines</strong>
+          <select id="trackView" aria-label="Timeline view">
+            <option value="compact">Compact</option><option value="economy">Gold &amp; lanes</option>
+            <option value="events">Fights &amp; objectives</option><option value="outlook">Outlook</option>
+          </select><span id="trackCursor">Hover to inspect · T to hide</span><button id="closeTimelines" type="button" aria-label="Close timelines">Close</button></div>
       <div id="fightTimeline" class="fight-timeline" hidden>
         <button id="fightListToggle" type="button" aria-expanded="false" aria-controls="fightList" title="Show all estimated fights">Fights ▾</button>
         <div id="fightMarkers" role="group" aria-label="Estimated fights. Score: allies–enemies. Green and red show each team's share of kills; gray means unknown. Hover or focus for champions; click to seek."></div>
@@ -43,7 +47,7 @@
       </div>
       <div id="takenList" role="region" aria-label="Recorded objective captures by game time" hidden></div>
       <div id="goldTimeline" class="gold-timeline" hidden>
-        <span id="goldLabel" title="Allied cumulative gold minus enemy cumulative gold">Gold lead</span>
+        <button id="goldLabel" title="Focus gold and lane differences" type="button">Gold lead<small id="goldScale"></small></button>
         <button id="goldMarkers" type="button" aria-label="Team gold advantage. Green is an allied lead; red is an enemy lead. Click to seek."></button>
         <span id="goldNow">—</span>
       </div>
@@ -67,6 +71,9 @@
       <section id="laneTimeline" hidden aria-label="Lane matchup histories">
         <div class="track-heading"><label for="laneMetric">Lane matchups</label>
           <select id="laneMetric"><option value="gold">Gold difference</option><option value="cs">CS difference</option><option value="xp">XP difference</option></select>
+          <select id="focusRole" aria-label="Focus lane">
+            <option value="">All roles</option><option>Top</option><option>Jungle</option><option>Mid</option><option>ADC</option><option>Support</option>
+          </select><small id="laneScale"></small>
         </div>
         <div id="laneRows"></div><p id="laneHint"></p>
       </section>
@@ -89,20 +96,21 @@
         <label><input type="checkbox" value="preparation" checked> Preparation</label>
         <label><input type="checkbox" value="lanes" checked> Lane matchups</label>
         <label><input type="checkbox" value="gold" checked> Gold</label>
+        <label><input type="checkbox" value="review" checked> Review flags</label>
         <label><input type="checkbox" value="outlook" checked> Outlook</label>
       </fieldset>
-      <div class="timeline"><span id="elapsed">00:00</span><input id="seek" type="range" min="0" max="1000" step="0.1" value="0" aria-label="Seek video"><span id="duration">00:00</span></div>
+      <div class="timeline"><span id="elapsed">00:00</span><div id="seekTrack"><div id="reviewFlags" role="group" aria-label="Possible conflicting calls" hidden></div><input id="seek" type="range" min="0" max="1000" step="0.1" value="0" aria-label="Seek video"></div><span id="duration">00:00</span></div>
       <div class="toolbar">
-        <button id="play" class="primary" type="button" aria-label="Play" disabled>Play</button>
+        <button id="play" title="Play or pause (Space)" class="primary" type="button" aria-label="Play" disabled>Play</button>
         <button id="back" class="skip" type="button" title="Back 10 seconds" disabled>−10s</button>
         <button id="forward" class="skip" type="button" title="Forward 10 seconds" disabled>+10s</button>
         <select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
         <button id="mute" type="button" aria-label="Mute voice audio" aria-pressed="false">Sound</button>
         <input id="volume" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Volume">
         <span class="spacer"></span>
-        <button id="timelineToggle" type="button" aria-expanded="false" aria-controls="timelineOverlay" title="Show timelines over the video (T)">Timelines (T)</button>
-        <button id="timelineSettings" type="button" aria-expanded="false" aria-controls="timelinePicker">Tracks</button>
-        <button id="clipToggle" type="button" disabled>Clip</button>
+        <button id="timelineToggle" type="button" aria-expanded="false" aria-controls="timelineOverlay" title="Show timelines over the video (T)">Timelines</button>
+        <button id="timelineSettings" type="button" aria-expanded="false" aria-controls="timelinePicker" title="Choose visible timelines">Tracks ▾</button>
+        <button id="clipToggle" type="button" aria-controls="clipPanel" title="Export a clip with voice comms" disabled>Clip</button>
         <button id="comms" type="button" aria-pressed="true" title="Show or hide speech cards">Comms</button>
         <button id="fullscreen" type="button" title="Fullscreen (F). Escape to return." aria-label="Enter fullscreen">Expand</button>
       </div>

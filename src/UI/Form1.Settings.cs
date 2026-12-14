@@ -176,6 +176,7 @@ public partial class Form1
         Wide(emotion, emotionDeviceInput);
         Number(emotion, "EmotionGpuDevice", "GPU adapter (0 = default)", 0, int.MaxValue);
         Number(emotion, "EmotionWindow", "Audio context window (seconds)", 5, 60);
+        Note(emotion, "First use downloads the audEERING model (CC BY-NC-SA 4.0, non-commercial). See Licenses and credits for details.");
         Note(emotion, "Default: 20 seconds of audio per estimate. The graph averages estimates over the preceding 60 seconds to show trends, updating every 5 seconds. Silent windows stay blank and do not count as neutral outlook.");
         Note(emotion, "Auto tries the selected Windows GPU and restarts on CPU if the GPU fails. Adapter 0 is the default display GPU; on systems with multiple GPUs, another adapter may be faster. The log shows the backend used.");
         Note(emotion, "Changes save automatically. Transcribe updates Outlook using these settings. Turning inference off hides saved Outlook; turning it back on can reuse saved estimates.");
@@ -294,7 +295,7 @@ public partial class Form1
                 _ = RefreshCommsAsync(GetSelectedRecording());
             }
             TranscriptionSettingsPreferences.Save(settings);
-            transcriptionSettingsStatus.Text = "Settings saved. Analysis toggles apply immediately. Select Transcribe to refresh Outlook; speech settings apply on Transcribe.";
+            transcriptionSettingsStatus.Text = "Settings saved. Speech changes apply the next time you transcribe a game.";
             transcriptionSettingsStatus.ForeColor = SuccessText;
         }
         catch (ArgumentException ex)
@@ -323,15 +324,23 @@ public partial class Form1
             ? TranscriptionDeviceMode.CpuOnly
             : TranscriptionDeviceMode.Auto;
 
+    private NemoBackend SelectedNemoBackend => nemoDeviceCombo.SelectedIndex switch
+    {
+        2 => NemoBackend.Cuda, 3 => NemoBackend.Vulkan, _ => NemoBackend.Auto
+    };
+    private string SelectedNemoRuntime => NemoRuntime.Select(SelectedNemoMode, SelectedNemoBackend,
+        accelerationCapabilities?.Gpus.Length > 0, File.Exists(Path.Combine(Environment.SystemDirectory, "vulkan-1.dll")));
+
     private TranscriptionOptions DeviceOptions() =>
-        transcriptionSettings.ToOptions() with { DeviceMode = SelectedDeviceMode, NemoDeviceMode = SelectedNemoMode };
+        transcriptionSettings.ToOptions() with { DeviceMode = SelectedDeviceMode, NemoDeviceMode = SelectedNemoMode, NemoRuntimeId = SelectedNemoRuntime };
 
     private void InitializeAccelerationPanel()
     {
         InitializeTranscriptionSettings();
         var preferences = TranscriptionDevicePreferences.Load();
         transcriptionDeviceCombo.SelectedIndex = preferences.Mode == TranscriptionDeviceMode.CpuOnly ? 1 : 0;
-        nemoDeviceCombo.SelectedIndex = preferences.NemoMode == TranscriptionDeviceMode.CpuOnly ? 1 : 0;
+        nemoDeviceCombo.SelectedIndex = preferences.NemoMode == TranscriptionDeviceMode.CpuOnly ? 1 :
+            preferences.PreferredNemoBackend switch { NemoBackend.Cuda => 2, NemoBackend.Vulkan => 3, _ => 0 };
         TranscriptionAcceleration.ConfigureRuntime(preferences.Mode);
         async void Changed(object? sender, EventArgs e)
         {
@@ -341,6 +350,7 @@ public partial class Form1
                 {
                     Mode = SelectedDeviceMode,
                     NemoMode = SelectedNemoMode,
+                    PreferredNemoBackend = SelectedNemoBackend,
                 }.Save();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -381,14 +391,11 @@ public partial class Form1
         nemoStatusLabel.Text = "Checking availability…";
         try
         {
-            var options = DeviceOptions();
-            var whisper = TranscriptionAcceleration.CheckAsync();
-            var nemo = NemoAcceleration.CheckAsync(options, refresh: true);
-            await Task.WhenAll(whisper, nemo);
-            if (IsDisposed || Disposing)
-                return;
-            accelerationCapabilities = await whisper;
-            nemoCapabilities = await nemo;
+            accelerationCapabilities = await TranscriptionAcceleration.CheckAsync();
+            if (IsDisposed || Disposing) return;
+            var options = DeviceOptions() with { NemoSpeechExecutable = NemoRuntime.PathFor(SelectedNemoRuntime) };
+            nemoCapabilities = await NemoAcceleration.CheckAsync(options, refresh: true);
+            if (IsDisposed || Disposing) return;
             ShowAccelerationForecast();
         }
         catch (Exception ex)
@@ -425,9 +432,12 @@ public partial class Form1
         }
         if (nemoCapabilities is not null)
         {
-            nemoStatusLabel.Text = nemoCapabilities.Forecast(SelectedNemoMode);
+            string backend = NemoRuntime.Label(SelectedNemoRuntime);
+            nemoStatusLabel.Text = !nemoCapabilities.Exists ? $"{backend} · install on first use"
+                : SelectedNemoRuntime != NemoRuntime.Cpu && !NemoRuntime.Compatible(SelectedNemoRuntime, nemoCapabilities)
+                    ? $"{backend} unavailable · CPU fallback" : nemoCapabilities.Forecast(SelectedNemoMode);
             nemoStatusLabel.ForeColor =
-                !nemoCapabilities.Exists || nemoCapabilities.DiarizationCompiled == false
+                nemoCapabilities.Exists && nemoCapabilities.DiarizationCompiled == false
                     ? ErrorText
                 : nemoCapabilities.GpuExpected && SelectedNemoMode == TranscriptionDeviceMode.Auto
                     ? SuccessText
@@ -472,6 +482,8 @@ public partial class Form1
         nemoJobLabel.Text = "Checking whether this job needs inference…";
         return DeviceOptions() with
         {
+            DownloadOnDemand = true,
+            Emotion = settings.Emotion with { DownloadOnDemand = true },
             ExecutionProgress = new Progress<TranscriptionExecutionInfo>(info =>
             {
                 if (transcribingGamePath == gamePath && !IsDisposed && !Disposing)
@@ -619,7 +631,7 @@ public partial class Form1
         text.AppendLine("Preference: " + SelectedDeviceMode + "; loaded runtime: " + TranscriptionAcceleration.LoadedRuntime);
         text.AppendLine();
         text.AppendLine("NeMo: " + (nemoCapabilities?.Describe() ?? "Availability not checked."));
-        text.AppendLine("Preference: " + SelectedNemoMode);
+        text.AppendLine("Preference: " + nemoDeviceCombo.Text + " · selected runtime " + NemoRuntime.Label(SelectedNemoRuntime));
         text.AppendLine();
         text.AppendLine("Auto prefers a supported GPU and can fall back to CPU. Whisper and NeMo require separate compatible runtimes. Restart after installing a driver or changing runtime files.");
         foreach (var execution in new[] { lastAccelerationExecution, lastNemoExecution })

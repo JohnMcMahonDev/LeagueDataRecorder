@@ -3,7 +3,6 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 
-// Replace the contents of your existing RecordApplicationAudio.cs with this file.
 internal class RecordApplicationAudio
 {
     private const int SampleRate = 16000;
@@ -12,7 +11,7 @@ internal class RecordApplicationAudio
     private const double BufferingDelaySeconds = 0.25;
 
     private readonly SemaphoreSlim recordingLock = new(1, 1);
-    private WasapiRecorder? discordRecorder;
+    private readonly List<WasapiRecorder> voiceRecorders = new();
     private WasapiRecorder? microphoneRecorder;
     private MMDeviceEnumerator? deviceEnumerator;
     private MMDevice? microphoneDevice;
@@ -46,14 +45,19 @@ internal class RecordApplicationAudio
         Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
     public async Task StartAsyncAudioRecording(
-        IntPtr gameWindow, int processId, string outputPath)
+        IntPtr gameWindow, int processId, string outputPath) =>
+        await StartAsyncAudioRecording(gameWindow, new[] { processId }, outputPath, "Discord");
+
+    public async Task StartAsyncAudioRecording(
+        IntPtr gameWindow, IReadOnlyCollection<int> processIds, string outputPath, string sourceName)
     {
         await recordingLock.WaitAsync();
         try
         {
             if (isRecordingAudio) return;
-            if (processId <= 0)
-                throw new ArgumentOutOfRangeException(nameof(processId));
+            ArgumentNullException.ThrowIfNull(processIds);
+            if (processIds.Count == 0 || processIds.Any(id => id <= 0))
+                throw new ArgumentException("At least one valid audio source process is required.", nameof(processIds));
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
                 throw new PlatformNotSupportedException(
                     "Process loopback requires Windows build 20348 or newer.");
@@ -67,12 +71,28 @@ internal class RecordApplicationAudio
             fileStartClockSeconds = double.NaN;
             var pcmFormat = new WaveFormat(SampleRate, 16, 1);
 
-            discordRecorder = await new WasapiRecorderBuilder()
-                .WithProcessLoopback((uint)processId,
-                    ProcessLoopbackMode.IncludeTargetProcessTree)
-                .WithBufferLength(50)
-                .WithFormat(pcmFormat)
-                .BuildAsync();
+            var voiceInputs = new List<TimestampedPcmInput>();
+            foreach (int processId in processIds.Distinct())
+            {
+                var recorder = await new WasapiRecorderBuilder()
+                    .WithProcessLoopback((uint)processId,
+                        ProcessLoopbackMode.IncludeTargetProcessTree)
+                    .WithBufferLength(50)
+                    .WithFormat(pcmFormat)
+                    .BuildAsync();
+                // Track immediately so a later activation/format failure disposes
+                // every capture already opened during this startup attempt.
+                voiceRecorders.Add(recorder);
+                ValidateFormat(recorder.WaveFormat);
+                var input = new TimestampedPcmInput($"{sourceName} (PID {processId})", pcmFormat);
+                voiceInputs.Add(input);
+                recorder.DataAvailable += (data, flags, device, qpc) =>
+                    QueuePacket(input, data, flags, qpc);
+                recorder.RecordingStopped += (_, e) =>
+                {
+                    if (e.Exception != null) SaveError($"{input.Name} capture", e.Exception);
+                };
+            }
 
             deviceEnumerator = new MMDeviceEnumerator();
             microphoneDevice = string.IsNullOrWhiteSpace(MicrophoneDeviceId)
@@ -85,23 +105,15 @@ internal class RecordApplicationAudio
                 .WithFormat(pcmFormat)
                 .Build();
 
-            ValidateFormat(discordRecorder.WaveFormat);
             ValidateFormat(microphoneRecorder.WaveFormat);
 
-            var discordInput = new TimestampedPcmInput("Discord", pcmFormat);
             var microphoneInput = new TimestampedPcmInput("Microphone", pcmFormat);
 
-            // The two callbacks ONLY copy captured packets into their own queues.
+            // Capture callbacks ONLY copy packets into their own queues.
             // They never touch the WAV writer.
-            discordRecorder.DataAvailable += (data, flags, device, qpc) =>
-                QueuePacket(discordInput, data, flags, qpc);
             microphoneRecorder.DataAvailable += (data, flags, device, qpc) =>
                 QueuePacket(microphoneInput, data, flags, qpc);
 
-            discordRecorder.RecordingStopped += (_, e) =>
-            {
-                if (e.Exception != null) SaveError("Discord capture", e.Exception);
-            };
             microphoneRecorder.RecordingStopped += (_, e) =>
             {
                 if (e.Exception != null) SaveError("Microphone capture", e.Exception);
@@ -113,9 +125,10 @@ internal class RecordApplicationAudio
             {
                 ReadFully = true
             };
-            mixer.AddMixerInput(new VolumeSampleProvider(
-                new Pcm16BitToSampleProvider(discordInput))
-            { Volume = DiscordGain });
+            foreach (var input in voiceInputs)
+                mixer.AddMixerInput(new VolumeSampleProvider(
+                    new Pcm16BitToSampleProvider(input))
+                { Volume = DiscordGain });
             mixer.AddMixerInput(new VolumeSampleProvider(
                 new Pcm16BitToSampleProvider(microphoneInput))
             { Volume = MicrophoneGain });
@@ -125,11 +138,11 @@ internal class RecordApplicationAudio
             waveWriter = new WaveFileWriter(outputPath, mixedPcm.WaveFormat);
 
             Volatile.Write(ref fileStartClockSeconds, NowSeconds);
-            discordInput.OriginSeconds = fileStartClockSeconds;
+            foreach (var input in voiceInputs) input.OriginSeconds = fileStartClockSeconds;
             microphoneInput.OriginSeconds = fileStartClockSeconds;
 
             microphoneRecorder.StartRecording();
-            discordRecorder.StartRecording();
+            foreach (var recorder in voiceRecorders) recorder.StartRecording();
 
             pumpCancellation = new CancellationTokenSource();
             pumpTask = Task.Run(() => PumpAsync(mixedPcm, pumpCancellation.Token));
@@ -218,9 +231,9 @@ internal class RecordApplicationAudio
         Volatile.Write(ref stopClockSeconds, NowSeconds);
         try
         {
-            await Task.WhenAll(
-                DisposeCaptureAsync(discordRecorder, "Discord stop"),
-                DisposeCaptureAsync(microphoneRecorder, "Microphone stop"));
+            await Task.WhenAll(voiceRecorders
+                .Select(recorder => DisposeCaptureAsync(recorder, "Voice source stop"))
+                .Append(DisposeCaptureAsync(microphoneRecorder, "Microphone stop")));
         }
         finally
         {
@@ -236,7 +249,7 @@ internal class RecordApplicationAudio
             finally
             {
                 pumpTask = null;
-                discordRecorder = null;
+                voiceRecorders.Clear();
                 microphoneRecorder = null;
                 pumpCancellation?.Dispose();
                 pumpCancellation = null;

@@ -218,22 +218,13 @@ public static partial class TranscribeAudio
         gamePath = Path.GetFullPath(gamePath);
         transcriptOutputPath = Path.GetFullPath(transcriptOutputPath);
         log?.Invoke("Checking for an existing transcript…");
-        string? transcriptPath = await FindExistingTranscriptAsync(
-                gamePath,
-                transcriptOutputPath,
-                log,
-                cancellationToken
-            )
+        var existing = await LoadExistingTranscriptAsync(gamePath, transcriptOutputPath, log, cancellationToken)
             .ConfigureAwait(false);
+        string? transcriptPath = existing?.JsonPath;
         bool generated = transcriptPath is null;
         bool refresh = false;
         bool refreshDiarization = false;
         bool recoverSavedSpeech = false;
-        TranscriptionResult? existing = transcriptPath is null
-            ? null
-            : JsonSerializer.Deserialize<TranscriptionResult>(
-                await File.ReadAllTextAsync(transcriptPath, cancellationToken).ConfigureAwait(false)
-            );
         if (existing is not null)
         {
             refreshDiarization = SavedSettingsSignature(existing, "diarization_settings_signature")
@@ -478,7 +469,14 @@ public static partial class TranscribeAudio
     }
 
     /// <summary>Uses the same current/legacy transcript selection as the Transcribe button and comms panel.</summary>
-    public static async Task<string?> FindExistingTranscriptAsync(
+    public static async Task<string?> FindExistingTranscriptAsync(string gamePath, string transcriptOutputPath,
+        Action<string>? log = null, CancellationToken cancellationToken = default) =>
+        (await LoadExistingTranscriptAsync(gamePath, transcriptOutputPath, log, cancellationToken).ConfigureAwait(false))?.JsonPath;
+
+    internal static string[] TranscriptCandidates(string gamePath, string transcriptOutputPath) =>
+        [Path.GetFullPath(transcriptOutputPath), gamePath + "_transcript.json", gamePath + "_Audio_transcript.json"];
+
+    internal static async Task<TranscriptionResult?> LoadExistingTranscriptAsync(
         string gamePath,
         string transcriptOutputPath,
         Action<string>? log = null,
@@ -489,15 +487,11 @@ public static partial class TranscribeAudio
         var comparer = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
-        string[] candidates =
-        [
-            Path.GetFullPath(transcriptOutputPath),
-            gamePath + "_transcript.json",
-            gamePath + "_Audio_transcript.json",
-        ];
+        string[] candidates = TranscriptCandidates(gamePath, transcriptOutputPath);
         foreach (string path in candidates.Distinct(comparer))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!File.Exists(path)) continue;
             try
             {
                 await using var stream = new FileStream(
@@ -541,7 +535,8 @@ public static partial class TranscribeAudio
                 )
                     throw new InvalidDataException("The transcript contains invalid word entries.");
                 // An empty words array is a valid result for a silent recording.
-                return path;
+                transcript.JsonPath = path;
+                return transcript;
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             { }
@@ -656,6 +651,13 @@ public static partial class TranscribeAudio
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaxRetryChunks);
 
         string audioPath = RequireFile(Path.GetFullPath(recordingPath), "Input recording");
+        if (options.DownloadOnDemand)
+        {
+            var needed = new List<string> { "ffmpeg", "whisper" };
+            if (options.EnableVad) needed.Add("vad");
+            if (string.IsNullOrWhiteSpace(options.ReuseExistingRttmPath)) needed.Add("nemo");
+            await AssetDownloads.RequireAsync(needed.ToArray(), log, cancellationToken).ConfigureAwait(false);
+        }
         string ffmpegPath = RequireAsset(options.FfmpegExecutable, "FFmpeg executable");
         TranscriptAlignment.Validate(options.Alignment, options.OverlapSeconds);
         string diarizationModelPath = Path.GetFullPath(
@@ -819,8 +821,8 @@ public static partial class TranscribeAudio
             else
             {
                 log?.Invoke("Running NeMo speaker diarization.");
-                diarizationExecution = await NemoAcceleration
-                    .RunDiarizationAsync(
+                diarizationExecution = await NemoRuntime
+                    .RunAsync(
                         normalizedWav,
                         RequireFile(diarizationModelPath, "NeMo diarization model"),
                         workRttm,
@@ -1721,6 +1723,8 @@ public static partial class TranscribeAudio
 
 public sealed record TranscriptionOptions
 {
+    internal bool DownloadOnDemand { get; init; }
+    internal string NemoRuntimeId { get; init; } = NemoRuntime.Cpu;
     public string FfmpegExecutable { get; init; } = AssetPaths.Resolve("tools/ffmpeg/bin/ffmpeg.exe");
     public string NemoSpeechExecutable { get; init; } = AssetPaths.Resolve("runtime/nemo/bin/nemo-speech.exe");
     public string DiarizationModelPath { get; init; } = AssetPaths.Resolve("models/Nemotron-3-Diarization.q8_0.gguf");

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Newtonsoft.Json;
 using Windows.Storage;
 using Windows.Storage.FileProperties;
 using Windows.Storage.Streams;
@@ -53,85 +52,84 @@ public partial class Form1
             }
         )
         {
-            bool selected = tabControl1.SelectedTab == page;
-            button.BackColor = selected ? AppTheme.Selection : AppTheme.Background;
-            button.ForeColor = selected ? AppTheme.Text : AppTheme.Muted;
-            button.FlatAppearance.BorderSize = 0;
-            if (button is DarkButton darkButton) darkButton.NavigationSelected = selected;
+            StyleMainNavigation(button, tabControl1.SelectedTab == page);
         }
     }
 
-    private async Task RefreshRecordingsListAsync(string recordingsFolder)
+    private static void StyleMainNavigation(DarkButton button, bool selected)
     {
-        var recordings = new List<(ListViewItem Item, DateTimeOffset Date)>();
-        ListViewItem[] items;
-        string? previousGame = GetSelectedRecording()?.Tag as string;
-        historyListStatus.Text = "Loading recordings…";
+        button.NavigationSelected = selected;
+        button.BackColor = selected ? AppTheme.Selection : AppTheme.Raised;
+        button.ForeColor = selected ? AppTheme.Accent : AppTheme.Text;
+        button.FlatAppearance.BorderSize = selected ? 1 : 0;
+    }
 
-        historyScrollView.BeginUpdate();
+    private int? historyStamp;
+    private int historyVersion;
+    private CancellationTokenSource? historyScan;
+
+    private async Task RefreshRecordingsListAsync(string recordingsFolder, bool onlyIfChanged = false,
+        string? selectPath = null)
+    {
+        if (shuttingDownServices || IsDisposed || Disposing) return;
+        _ = RefreshStorageUsageAsync();
+        string root = folderTextBox.Text.Trim();
+        int version = ++historyVersion;
+        historyScan?.Cancel();
+        using var scan = CancellationTokenSource.CreateLinkedTokenSource(backgroundServices.Token);
+        historyScan = scan;
+        ListViewItem[] items;
         try
         {
-            historyScrollView.Items.Clear();
-            recordingPatches.Clear();
-            recordingThumbnails.Images.Clear();
-
-            if (!Directory.Exists(recordingsFolder))
+            if (historyStamp is null) historyListStatus.Text = "Loading games…";
+            var stamp = await Task.Run(() => RecordingCatalog.Stamp(recordingsFolder, false, scan.Token), scan.Token);
+            if (IsDisposed || Disposing || version != historyVersion || root != folderTextBox.Text.Trim()) return;
+            if (onlyIfChanged && historyStamp == stamp)
             {
-                historyListStatus.Text = string.IsNullOrWhiteSpace(recordingsFolder)
-                    ? "Choose a folder on the Recording tab."
-                    : "No recordings found.";
+                UpdateHistoryActions();
                 return;
             }
-
-            foreach (
-                string gameFolder in Directory.EnumerateDirectories(recordingsFolder, "Game_*")
-            )
+            var (games, warnings) = await Task.Run(() => RecordingCatalog.Read(recordingsFolder, root, scan.Token), scan.Token);
+            if (IsDisposed || Disposing || version != historyVersion || root != folderTextBox.Text.Trim()) return;
+            foreach (var warning in warnings) AppendToLog(warning);
+            string? previous = selectPath ?? GetSelectedRecording()?.Name;
+            recordingPatches.Clear();
+            items = games.OrderByDescending(g => bookmarkedRecordings.Contains(g.GamePath)).ThenByDescending(g => g.Date)
+                .Select(CreateRecordingTile).ToArray();
+            tabControl1.BufferNextPaint();
+            historyScrollView.BeginUpdate();
+            try
             {
-                string[] parts = Path.GetFileName(gameFolder).Split('_', 3);
-                if (parts.Length != 3 || !long.TryParse(parts[1], out long gameId) || gameId <= 0)
-                    continue;
-
-                string gamePath = Path.Combine(gameFolder, $"Game_{gameId}");
-                if (
-                    !File.Exists($"{gamePath}_ParsedGameData.json")
-                    || !File.Exists($"{gamePath}_ParsedPostGameData.json")
-                )
+                historyScrollView.Items.Clear();
+                recordingThumbnails.Images.Clear();
+                historyScrollView.Items.AddRange(items);
+                historyListStatus.Text = items.Length switch
                 {
-                    continue;
-                }
-
-                recordings.Add(
-                    CreateRecordingTile(gameFolder, $"{gamePath}_DraftData.json", gamePath)
-                );
+                    0 when string.IsNullOrWhiteSpace(recordingsFolder) => "Choose a folder on Home.",
+                    0 => "No active games",
+                    1 => "1 active game",
+                    _ => $"{items.Length} active games"
+                };
+                historyStamp = stamp;
             }
-
-            items = recordings
-                .OrderByDescending(recording => bookmarkedRecordings.Contains(recording.Item.Name))
-                .ThenByDescending(recording => recording.Date)
-                .Select(recording => recording.Item)
-                .ToArray();
-            historyScrollView.Items.AddRange(items);
-            historyListStatus.Text = items.Length switch
+            finally { historyScrollView.EndUpdate(); }
+            var selected = items.FirstOrDefault(i => string.Equals(i.Name, previous, StringComparison.OrdinalIgnoreCase));
+            if (selected != null)
             {
-                0 => "No recordings found.",
-                1 => "1 recording",
-                _ => $"{items.Length} recordings",
-            };
-
-            ListViewItem? previousItem = items.FirstOrDefault(item =>
-                string.Equals(item.Tag as string, previousGame, StringComparison.OrdinalIgnoreCase)
-            );
-            if (previousItem != null)
-            {
-                previousItem.Selected = true;
-                previousItem.EnsureVisible();
+                selected.Selected = true;
+                selected.EnsureVisible();
             }
+            else if (previous != null)
+                historyScrollView_SelectedIndexChanged(historyScrollView, EventArgs.Empty);
+            UpdateHistoryActions();
         }
-        finally
-        {
-            historyScrollView.EndUpdate();
-        }
+        catch (OperationCanceledException) when (scan.IsCancellationRequested) { return; }
+        finally { if (historyScan == scan) historyScan = null; }
+        _ = LoadRecordingThumbnailsAsync(items);
+    }
 
+    private async Task LoadRecordingThumbnailsAsync(ListViewItem[] items)
+    {
         foreach (ListViewItem item in items)
         {
             string gamePath = item.Name;
@@ -140,10 +138,8 @@ public partial class Form1
 
             try
             {
-                using Image? thumbnail = await LoadRecordingThumbnailAsync(
-                    gamePath,
-                    (uint)recordingThumbnails.ImageSize.Width
-                );
+                uint width = (uint)recordingThumbnails.ImageSize.Width;
+                using Image? thumbnail = await Task.Run(() => LoadRecordingThumbnailAsync(gamePath, width));
                 // Another refresh may have replaced these rows while awaiting the video preview.
                 if (IsDisposed || Disposing || item.ListView != historyScrollView)
                     return;
@@ -169,82 +165,14 @@ public partial class Form1
         }
     }
 
-    private (ListViewItem Item, DateTimeOffset Date) CreateRecordingTile(
-        string gameFolder,
-        string draftPath,
-        string gamePath
-    )
+    private ListViewItem CreateRecordingTile(RecordingSummary game)
     {
-        DateTimeOffset gameDate = File.GetLastWriteTimeUtc(draftPath);
-        try
-        {
-            var draft = JsonConvert.DeserializeAnonymousType(
-                File.ReadAllText(draftPath),
-                new { endTime = (DateTimeOffset?)null }
-            );
-            if (
-                draft?.endTime is DateTimeOffset draftEndedAt
-                && draftEndedAt.Year > 1
-                && draftEndedAt.Year < 9999
-            )
-            {
-                gameDate = draftEndedAt;
-            }
-        }
-        catch (Exception ex)
-            when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
-        {
-            AppendToLog(
-                $"Could not read draft date for {Path.GetFileName(gamePath)}: {ex.Message}"
-            );
-        }
-
-        string lengthText = "Duration unavailable";
-        try
-        {
-            var timing = JsonConvert.DeserializeAnonymousType(
-                File.ReadAllText($"{gamePath}_MediaTiming.json"),
-                new { GameDurationSeconds = (double?)null }
-            );
-
-            if (
-                timing?.GameDurationSeconds is double seconds
-                && double.IsFinite(seconds)
-                && seconds > 0
-                && seconds < TimeSpan.MaxValue.TotalSeconds
-            )
-            {
-                TimeSpan duration = TimeSpan.FromSeconds(seconds);
-                lengthText = $"{(long)duration.TotalMinutes}:{duration.Seconds:00}";
-            }
-        }
-        catch (Exception ex)
-            when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
-        {
-            AppendToLog(
-                $"Could not read game length for {Path.GetFileName(gamePath)}: {ex.Message}"
-            );
-        }
-
-        string dateText = gameDate.ToLocalTime().ToString("MMM d, yyyy  h:mm tt");
-        string teamsText = "";
-        try
-        {
-            var names = ReadRecordingTeamNames(gamePath);
-            if (names.Ally.Length > 0 && names.Enemy.Length > 0) teamsText = names.Ally + " vs " + names.Enemy;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
-        { AppendToLog("Could not read recording team names: " + ex.Message); }
-        string patchLabel = RecordingPatchLabel(gamePath);
-        var item = new ListViewItem(new[] { (bookmarkedRecordings.Contains(gamePath) ? "★ " : "") + dateText, lengthText + " · " + patchLabel, teamsText }, -1)
-        {
-            Tag = gameFolder,
-            Name = gamePath,
-            ToolTipText = $"{dateText} · {lengthText} · {patchLabel}" + (teamsText.Length > 0 ? " · " + teamsText : "") +
-                (IsRecordingPatchExpired(gamePath) ? " · Previous patch" : ""),
-        };
+        recordingPatches[game.GamePath] = game.Patch;
+        string date = (bookmarkedRecordings.Contains(game.GamePath) ? "★ " : "") + game.LocalDate;
+        var item = new ListViewItem(new[] { date, game.Duration, game.Match }, -1)
+        { Tag = game.Folder, Name = game.GamePath };
         ApplyRecordingPatch(item);
-        return (item, gameDate);
+        return item;
     }
 
     private async Task<Image?> LoadRecordingThumbnailAsync(string gamePath, uint requestedWidth)
@@ -303,7 +231,15 @@ public partial class Form1
 
     private void UpdateHistoryActions()
     {
-        bool hasSelection = GetSelectedRecording() != null;
+        var selected = GetSelectedRecording();
+        bool hasSelection = selected != null;
+        bool saved = selected != null && TranscribeAudio.TranscriptCandidates(selected.Name, GetTranscriptOutputPath(selected.Name)).Any(File.Exists);
+        bool redo = saved && File.Exists(selected!.Name + "_Audio.wav");
+        transcribeButton.Text = transcribeButton.AccessibleName =
+            selected != null && selected.Name == transcribingGamePath ? "Transcribing…" :
+            redo ? "Redo transcription" : saved ? "Reprocess transcript" : "Transcribe";
+        historyToolTip.SetToolTip(transcribeButton, redo ? "Transcribe the audio again with the current settings." :
+            saved ? "Update the saved transcript and speaker analysis without the original audio." : "Turn recorded voice comms into a transcript.");
         SetPrimaryActionEnabled(
             transcribeButton,
             hasSelection
@@ -404,6 +340,7 @@ public partial class Form1
             if (IsDisposed || Disposing)
                 return;
             AppendToLog($"Deleted recording {Path.GetFileName(gamePath)}.");
+            GameStatsCache.Forget(gamePath);
             SetTranscriptionStatus("Recording deleted.", SuccessText);
             await RefreshRecordingsListAsync(plan.RecordingsRoot);
             if (!IsDisposed && !Disposing && historyScrollView.Items.Count > 0)
@@ -468,7 +405,7 @@ public partial class Form1
         // Start the media load first so a fast transcript read belongs to the new game.
         Task playback = selected is null || videoReview is null ? Task.CompletedTask : videoReview.LoadRecordingAsync(selected.Name);
         _ = RefreshCommsAsync(selected);
-        _ = RefreshMatchHistoryAsync(selected?.Name, requestId, playback);
+        TrackGameRead(RefreshMatchHistoryAsync(selected?.Name, requestId, playback));
         RefreshSelectedDraftIcons();
         if (selected == null)
             return;
@@ -487,7 +424,14 @@ public partial class Form1
         }
     }
 
-    private async Task RefreshCommsAsync(ListViewItem? selected)
+    private Task RefreshCommsAsync(ListViewItem? selected)
+    {
+        var pending = LoadCommsAsync(selected);
+        TrackGameRead(pending);
+        return pending;
+    }
+
+    private async Task LoadCommsAsync(ListViewItem? selected)
     {
         int requestId = ++commsRequestId;
         commsLoading?.SetBusy(selected is not null, "Loading comms…");
@@ -573,6 +517,7 @@ public partial class Form1
             commsStatusLabel.Visible = false;
             commsGrid.Visible = true;
             commsGrid.ClearSelection();
+            ApplyTranscriptMatch(gamePath);
         }
         catch (Exception ex)
             when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
@@ -606,28 +551,13 @@ public partial class Form1
 
     private static async Task<TranscriptionResult?> ReadTranscriptAsync(string gamePath)
     {
-        string? path = await TranscribeAudio
-            .FindExistingTranscriptAsync(gamePath, GetTranscriptOutputPath(gamePath))
+        var transcript = await TranscribeAudio
+            .LoadExistingTranscriptAsync(gamePath, GetTranscriptOutputPath(gamePath))
             .ConfigureAwait(false);
-        if (path == null)
+        if (transcript == null)
             return null;
-
         try
         {
-            await using var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read | FileShare.Delete,
-                4096,
-                FileOptions.Asynchronous | FileOptions.SequentialScan
-            );
-            var transcript =
-                await System
-                    .Text.Json.JsonSerializer.DeserializeAsync<TranscriptionResult>(stream)
-                    .ConfigureAwait(false)
-                ?? throw new System.Text.Json.JsonException("Transcript JSON is empty.");
-            transcript.JsonPath = path;
             await Task.Run(() => TranscribeAudio.PrepareOverlapDisplay(transcript, gamePath))
                 .ConfigureAwait(false);
             try { await TranscribeAudio.EnsureAutomaticSpeakerRolesAsync(transcript).ConfigureAwait(false); }
@@ -881,10 +811,12 @@ public partial class Form1
             string recordingsFolder = string.IsNullOrWhiteSpace(folderTextBox.Text)
                 ? ""
                 : GetRecordingDir("Recordings");
-            await RefreshRecordingsListAsync(recordingsFolder);
+            await RefreshRecordingsListAsync(recordingsFolder, onlyIfChanged: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            historyStamp = null;
+            historyScrollView.Items.Clear();
             historyListStatus.Text = "Could not load recordings.";
             AppendToLog($"Could not refresh recordings: {ex.Message}");
         }
@@ -935,8 +867,17 @@ public partial class Form1
                 }
             });
 
+            void RetryTranscript()
+            {
+                if (GetSelectedRecording()?.Name == gamePath) transcribeButton.PerformClick();
+                else tabControl1.SelectedTab = historyPageTab;
+            }
             string transcriptOutputPath = GetTranscriptOutputPath(gamePath);
-            var transcriptionOptions = CreateUiTranscriptionOptions(gamePath);
+            var transcriptionOptions = CreateUiTranscriptionOptions(gamePath) with
+            {
+                ForceRegenerateTranscript = File.Exists(gamePath + "_Audio.wav") &&
+                    TranscribeAudio.TranscriptCandidates(gamePath, transcriptOutputPath).Any(File.Exists)
+            };
             SetTranscriptionStatus($"{match} · Checking saved enemy picks…", MutedText);
             await Task.Run(() => RecordedDraftRecovery.TryRecoverAsync(gamePath, status.Report));
             if (IsDisposed || Disposing) return;
@@ -951,7 +892,7 @@ public partial class Form1
                     gamePath,
                     transcriptOutputPath,
                     transcriptionOptions,
-                    log: status.Report
+                    log: status.Report, cancellationToken: backgroundServices.Token
                 )
             );
 
@@ -984,6 +925,8 @@ public partial class Form1
                 string toneAction = !transcriptionOptions.Emotion.Enabled ? "Outlook inference disabled"
                     : result.Emotion?.Error is not null ? "Comms Tone unavailable (see log / model setup)"
                     : result.Emotion?.Generated == true ? "Comms Tone generated" : "Comms Tone current";
+                if (result.Emotion?.Error is { } error)
+                    Recovery("Outlook unavailable", error, "Retry", RetryTranscript);
                 if (result.SpeakerRoleError == null)
                     SetTranscriptionStatus(
                         $"{match} · {transcriptAction}, post-processing saved; {rolesAction}; {toneAction}.",
@@ -1002,7 +945,11 @@ public partial class Form1
             {
                 AppendToLog($"Could not process transcript for {match}: {ex.Message}");
                 SetTranscriptionStatus($"{match} · Transcript processing failed.", ErrorText);
-                MessageBox.Show(this, ex.Message, "Transcript processing failed");
+                Recovery("Transcript processing failed", ex.Message, "Retry", () =>
+                {
+                    if (GetSelectedRecording()?.Name == gamePath) transcribeButton.PerformClick();
+                    else tabControl1.SelectedTab = historyPageTab;
+                });
             }
         }
         finally

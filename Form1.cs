@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Management;
 using System.Text.Json;
 using LeagueTelemetry;
 using Newtonsoft.Json;
@@ -46,6 +45,8 @@ public partial class Form1 : Form
     private bool videoAttempted;
     private bool softwareVideoFallback;
     private string? currentVideoPath;
+    private string? currentAudioPath;
+    private int unavailablePolls;
 
     private bool savingSession;
     private CancellationTokenSource? startupCTS;
@@ -77,6 +78,9 @@ public partial class Form1 : Form
         InitializeReplayAudio();
         InitializeGameSharing();
         InitializeRecordingBookmarks();
+        InitializeDraftWorkspace();
+        InitializeGameTools();
+        InitializeVideoRetention();
         AppTheme.Apply(this);
     }
 
@@ -91,19 +95,12 @@ public partial class Form1 : Form
         UpdateFormControls();
         UpdateGameID();
         UpdateGamesRecorded();
+        tabControl1.Selected += (_, e) =>
+        {
+            if (e.TabPage == historyPageTab || e.TabPage == analysisPageTab || e.TabPage == draftTab)
+                _ = EnsureChampionDataAsync(icons: true);
+        };
         await RefreshAccelerationStatusAsync();
-
-        try
-        {
-            await UpdateChampionData();
-            if (!IsDisposed && !Disposing)
-                RefreshSelectedDraftIcons();
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !Disposing)
-                AppendToLog($"Could not update champion icons: {ex.Message}");
-        }
     }
 
     private void ApplySettings()
@@ -112,12 +109,36 @@ public partial class Form1 : Form
         if (string.IsNullOrWhiteSpace(folderTextBox.Text)) folderTextBox.Focus();
     }
 
-    private async Task UpdateChampionData()
+    private Task<string>? championCatalog;
+    private bool loadingIcons, iconsReady;
+    private async Task EnsureChampionDataAsync(bool icons)
     {
-        string catalogPath = await LeagueClientApi.CacheLatestChampionDataAsync();
-        if (!IsDisposed && !Disposing) UpdateKnownPatch(catalogPath);
-        string icons = await LeagueClientApi.CacheChampionIconsAsync(catalogPath);
-        if (!IsDisposed && !Disposing) SetAnalysisChampionIconSource(catalogPath, icons);
+        if (shuttingDownServices || iconsReady || loadingIcons) return;
+        var token = backgroundServices.Token;
+        try
+        {
+            var catalog = championCatalog ??= LeagueClientApi.CacheLatestChampionDataAsync(token);
+            string path = await catalog;
+            if (IsDisposed || Disposing || token.IsCancellationRequested) return;
+            UpdateKnownPatch(path);
+            if (!icons || loadingIcons || iconsReady) return;
+            loadingIcons = true;
+            try
+            {
+                string source = await LeagueClientApi.CacheChampionIconsAsync(path, token);
+                if (IsDisposed || Disposing || token.IsCancellationRequested) return;
+                SetAnalysisChampionIconSource(path, source);
+                RefreshSelectedDraftIcons();
+                iconsReady = true;
+            }
+            finally { loadingIcons = false; }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (championCatalog?.IsFaulted == true || championCatalog?.IsCanceled == true) championCatalog = null;
+            if (!IsDisposed && !Disposing) AppendToLog($"Could not update champion data: {ex.Message}");
+        }
     }
 
     private static Dictionary<int, ChampionInfo> LoadChampionCatalog(string jsonPath)
@@ -163,7 +184,7 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            AppendToLog($"Could not start session: {ex.Message}");
+            Recovery("Could not start session", ex.Message, "Retry", () => startRecordingButton.PerformClick());
         }
         finally
         {
@@ -190,7 +211,7 @@ public partial class Form1 : Form
 
         if (phase == null)
         {
-            AppendToLog("League isn't open.");
+            Recovery("League connection", "Open League and sign in, then try again.", "Retry", () => startRecordingButton.PerformClick());
             return;
         }
 
@@ -198,8 +219,7 @@ public partial class Form1 : Form
 
         if (
             phase
-            is "ChampSelect"
-                or "GameStart"
+            is "GameStart"
                 or "InProgress"
                 or "Reconnect"
                 or "WaitingForStats"
@@ -207,7 +227,7 @@ public partial class Form1 : Form
                 or "EndOfGame"
         )
         {
-            AppendToLog("Cannot begin recording during a game.");
+            Recovery("Game already started", "Enable auto-recording before the game starts. You can also start during champion select.", "Try again", () => startRecordingButton.PerformClick());
             return;
         }
 
@@ -234,7 +254,15 @@ public partial class Form1 : Form
         recordingCTS?.Dispose();
         recordingCTS = new CancellationTokenSource();
 
+        unavailablePolls = 0;
         recordingSession = true;
+        // Arm immediately so an almost-complete draft can go straight to GameStart.
+        if (phase == "ChampSelect")
+        {
+            BeginChampionSelect();
+            currentChampSelectData!.postGameDraft = true;
+            AppendToLog("Joined champion select late. Final picks and available bans will come from post-game data.");
+        }
 
         UpdateStatusLabel();
         UpdateGamesRecorded();
@@ -270,7 +298,7 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            AppendToLog($"Could not stop session: {ex.Message}");
+            Recovery("Could not save session", ex.Message, "Retry save", () => stopRecordingButton.PerformClick());
         }
     }
 
@@ -331,6 +359,8 @@ public partial class Form1 : Form
             AppendToLog("Recording stopped. Saving.");
 
             bool hasGames = currentSessionData.gameCount > 0;
+            await RetryGameSavesAsync();
+            if (pendingGameSaves.Count > 0) throw new IOException("Some games still need saving. Free space or restore folder access and retry.");
             await SaveSessionData();
 
             // Only clear after saving succeeds.
@@ -376,6 +406,7 @@ public partial class Form1 : Form
         catch (Exception ex)
         {
             AppendToLog($"Polling failed: {ex}");
+            Recovery("Recording stopped", ex.Message + " Save this session before restarting.", "Save session", () => stopRecordingButton.PerformClick());
         }
         finally
         {
@@ -399,7 +430,7 @@ public partial class Form1 : Form
 
             await CancelRecordingVideo();
 
-            DeleteCurrentGameMedia();
+            ReportIncompleteSave();
             ResetGameState();
             phaseState = PhaseState.Idle;
         }
@@ -447,7 +478,7 @@ public partial class Form1 : Form
         return IntPtr.Zero;
     }
 
-    private async Task TryAudioOperationAsync(Func<Task> operation, string description)
+    private async Task TryAudioOperationAsync(Func<Task> operation, string description, bool retryStart = false)
     {
         try
         {
@@ -455,7 +486,8 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            AppendToLog($"{description}: {ex.Message}");
+            if (retryStart) OfferAudioRetry(ex.Message);
+            else Recovery(description, ex.Message, "Open folder", OpenRecordingFolder);
         }
     }
 
@@ -470,22 +502,30 @@ public partial class Form1 : Form
 
         if (recordAudioCheckbox.Checked)
         {
-            int? discordId = await Task.Run(FindDiscordRootProcessId);
-
-            if (discordId == null)
+            VoiceAudioSource source = SelectedVoiceSource;
+            int[] processIds;
+            try { processIds = await Task.Run(source.FindRootProcessIds); }
+            catch (Exception ex)
             {
-                AppendToLog("Discord not found.");
+                throw new InvalidOperationException($"Could not locate {source.Label}: {ex.Message}", ex);
+            }
+
+            if (processIds.Length == 0)
+            {
+                OfferAudioRetry(source.MissingMessage);
                 return;
             }
 
-            string audioPath = Path.Combine(recordingDir, "Current_Game_Audio.wav");
+            string audioPath = currentAudioPath ??= Path.Combine(recordingDir, $"Current_Game_Audio_{Guid.NewGuid():N}.wav");
             await _recordApplicationAudio.StartAsyncAudioRecording(
                 IntPtr.Zero,
-                (int)discordId,
-                audioPath
+                processIds,
+                audioPath,
+                source.Label
             );
 
-            AppendToLog("Started Recording Audio");
+            AppendToLog($"Started recording audio: {source.Label} + microphone ({processIds.Length} process tree(s))." +
+                (source.IsBrowser ? " Other tabs in this browser are also recorded." : ""));
         }
     }
 
@@ -548,6 +588,7 @@ public partial class Form1 : Form
             if (_recordApplicationVideo.Completion is { } failed)
                 _ = ObserveVideoResultAsync(failed, currentGameData,
                     _recordApplicationVideo.UseHardwareEncoding, currentVideoPath!);
+            else Recovery("Video did not start", ex.Message, "Settings", () => tabControl1.SelectedTab = devicesPageTab);
             // Keep software failures recorded so a persistent error cannot
             // create a new recorder on every poll. Audio/game capture continues.
         }
@@ -559,6 +600,10 @@ public partial class Form1 : Form
         var result = await completion;
         if (IsDisposed || Disposing || result.Error is null) return;
         AppendToLog($"Video recording failed: {result.Error}");
+        if (ReferenceEquals(currentGameData, recordingGame) && (!hardwareEncoding || _recordApplicationVideo.FrameCount > 0 ||
+            !_recordApplicationVideo.RenderingSettings.AllowSoftwareFallback))
+            Recovery("Video capture stopped", result.Error + " Other enabled capture continues. Check video settings for the next game.",
+                "Settings", () => tabControl1.SelectedTab = devicesPageTab);
         if (hardwareEncoding && _recordApplicationVideo.FrameCount > 0 && ReferenceEquals(currentGameData, recordingGame))
             AppendToLog("Hardware video encoding stopped after recording began. Try another capture method or CPU compatibility in Settings → Video for the next recording.");
 
@@ -595,88 +640,32 @@ public partial class Form1 : Form
 
     private async Task FinishRecordingAudio()
     {
+        string? audio = currentAudioPath;
+        currentAudioPath = null;
         await _recordApplicationAudio.StopAsyncAudioRecording();
-
-        string recordingDir = GetRecordingDir();
-        if (string.IsNullOrEmpty(recordingDir))
-        {
-            AppendToLog("No valid recording directory found.");
-            return;
-        }
-
-        string audioPath = Path.Combine(recordingDir, "Current_Game_Audio.wav");
-
-        if (currentGameData == null || currentGameData.gameId == null)
-        {
-            return;
-        }
-
-        string gamePath = GetGamePath((long)currentGameData.gameId);
-
-        if (File.Exists(audioPath))
-        {
-            File.Move(audioPath, $"{gamePath}_Audio.wav");
-        }
+        if (audio != null && File.Exists(audio) && currentGameData != null)
+            currentGameData.PendingAudio = audio;
     }
 
     private async Task FinishRecordingVideo()
     {
-        string? completedVideoPath = null;
+        string? source = currentVideoPath;
+        currentVideoPath = null;
         try
         {
-            string? videoPath = await _recordApplicationVideo.StopVideoRecordingAsync();
-
-            if (string.IsNullOrWhiteSpace(videoPath))
-                return;
-
-            completedVideoPath = videoPath;
-            // A completed video is no longer disposable temporary capture data.
-            // If moving it fails (or no game ID exists), preserve it at this path
-            // instead of letting ResetGameState delete it.
-            if (string.Equals(currentVideoPath, videoPath, StringComparison.OrdinalIgnoreCase))
-                currentVideoPath = null;
-
-            if (currentGameData?.gameId is not long gameId)
-            {
-                AppendToLog($"Video preserved without a game ID: {videoPath}");
-                return;
-            }
-
-            string destination = $"{GetGamePath(gameId)}_Video.mp4";
-
-            File.Move(videoPath, destination);
-            completedVideoPath = destination;
-
-            AppendToLog($"Video saved: {destination}");
-            await _recordApplicationVideo.ReadSavedVideoTimingAsync(destination);
+            string? path = await _recordApplicationVideo.StopVideoRecordingAsync(keepOnTimeout: true);
+            if (string.IsNullOrWhiteSpace(path) || currentGameData == null) return;
+            currentGameData.PendingVideo = path;
+            await _recordApplicationVideo.ReadSavedVideoTimingAsync(path);
         }
         catch (Exception ex)
         {
-            if (completedVideoPath is not null && File.Exists(completedVideoPath))
-                AppendToLog($"Completed video preserved at {completedVideoPath}. Could not finish saving it: {ex.Message}");
-            else
-                AppendToLog($"Could not finalize video: {ex.Message}");
+            Recovery("Could not finalize video", ex.Message + (source == null ? "" : $" Check the capture at {source}."),
+                "Open folder", OpenRecordingFolder);
         }
     }
 
-    private async Task CancelRecordingAudio()
-    {
-        await _recordApplicationAudio.StopAsyncAudioRecording();
-
-        string recordingDir = GetRecordingDir();
-        if (string.IsNullOrEmpty(recordingDir))
-        {
-            AppendToLog("No valid recording directory found.");
-            return;
-        }
-
-        string audioPath = Path.Combine(recordingDir, "Current_Game_Audio.wav");
-
-        if (File.Exists(audioPath))
-        {
-            File.Delete(audioPath);
-        }
-    }
+    private Task CancelRecordingAudio() => _recordApplicationAudio.StopAsyncAudioRecording();
 
     private async Task CancelRecordingVideo()
     {
@@ -693,23 +682,11 @@ public partial class Form1 : Form
         }
     }
 
-    private void DeleteCurrentGameMedia()
+    private void ReportIncompleteSave()
     {
-        if (currentGameData?.gameId is not long gameId)
-            return;
-
-        try
-        {
-            string gamePath = GetGamePath(gameId, createDirectory: false);
-
-            foreach (string path in new[] { $"{gamePath}_Audio.wav", $"{gamePath}_Video.mp4" })
-                if (File.Exists(path))
-                    File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            AppendToLog($"Could not delete media: {ex.Message}");
-        }
+        if (currentGameData is { } game && (game.endTime != DateTime.MaxValue || game.PendingAudio != null || game.PendingVideo != null))
+            Recovery("Missing post-game result", "League did not supply matching results. Completed recordings were kept in the recording folder. Check the game folder and Current_Game files.",
+                "Open folder", OpenRecordingFolder);
     }
 
     private async Task Poll()
@@ -720,12 +697,16 @@ public partial class Form1 : Form
 
         if (phase == null)
         {
-            AppendToLog("Could not determine gameflow phase.");
+            if (++unavailablePolls == 5)
+                Recovery("League connection lost", "The recorder is reconnecting automatically. Check that the client is running. An active game can time out if the connection stays unavailable.",
+                    "Check again", () => { unavailablePolls = 0; tabControl1.SelectedTab = recordingPageTab; });
+            if (unavailablePolls == 1) AppendToLog("Could not determine gameflow phase.");
 
             await CheckPhaseDesync();
             UpdateStatusLabel();
             return;
         }
+        unavailablePolls = 0;
         phase = phase.Trim().Trim('"');
 
         switch (phase)
@@ -741,6 +722,7 @@ public partial class Form1 : Form
                     BeginChampionSelect();
                 }
 
+                if (currentChampSelectData?.postGameDraft == true) break;
                 string? draftData = await _leagueClientApi.GetChampionSelectSessionAsync();
                 if (draftData == null)
                 {
@@ -758,6 +740,11 @@ public partial class Form1 : Form
             case "InProgress":
                 await TransitionToGame();
                 StartRecordingVideo();
+                if (retryAudioRequested && phaseState == PhaseState.Game && !_recordApplicationAudio.isRecordingAudio)
+                {
+                    retryAudioRequested = false;
+                    await TryAudioOperationAsync(StartRecordingAudio, "Could not start audio", retryStart: true);
+                }
 
                 // Retrieve the ID independently of live-data success.
                 if (currentGameData != null && currentGameData.gameId == null)
@@ -912,31 +899,26 @@ public partial class Form1 : Form
         currentGameData.frames.Add(rawData);
     }
 
+    private bool AcceptResult(string? payload)
+    {
+        if (currentGameData == null || PostGameDraft.MatchId(payload, currentGameData.gameId) is not long id ||
+            currentSessionData?.gameRecords.Any(g => g.gameData.gameId == id) == true) return false;
+        currentGameData.gameId = id;
+        return true;
+    }
+
     private async Task PollPostGame()
     {
-        if (phaseState == PhaseState.PostGame)
+        if (phaseState != PhaseState.PostGame || currentPostGameData == null) return;
+        string? result = await _leagueClientApi.GetPostGameStatsAsync();
+        if (!AcceptResult(result))
         {
-            string? endOfGameData = await _leagueClientApi.GetPostGameStatsAsync();
-            if (endOfGameData == null)
-            {
-                return;
-            }
-
-            if (currentPostGameData == null)
-            {
-                AppendToLog("No post game data found.");
-                return;
-            }
-
-            cancelTimer = 0;
-
-            if (string.IsNullOrEmpty(endOfGameData) == false)
-            {
-                currentPostGameData.postGameData = endOfGameData;
-
-                await FinalizeGameAsync();
-            }
+            await CheckPhaseDesync();
+            return;
         }
+        cancelTimer = 0;
+        currentPostGameData.postGameData = result!;
+        await FinalizeGameAsync();
     }
 
     private async Task TransitionToGame()
@@ -962,8 +944,8 @@ public partial class Form1 : Form
             {
                 capturedStats = await _leagueClientApi.GetPostGameStatsAsync();
 
-                if (!string.IsNullOrEmpty(capturedStats))
-                    break;
+                if (AcceptResult(capturedStats)) break;
+                capturedStats = null;
 
                 if (mediaTask.IsCompleted)
                     break;
@@ -992,6 +974,7 @@ public partial class Form1 : Form
 
     private void BeginChampionSelect()
     {
+        _ = EnsureChampionDataAsync(icons: false);
         AppendToLog("Champion Select Beginning");
         phaseState = PhaseState.ChampionSelect;
 
@@ -1030,7 +1013,7 @@ public partial class Form1 : Form
 
         currentGameData = new GameData();
 
-        Task audioStart = TryAudioOperationAsync(StartRecordingAudio, "Could not start audio");
+        Task audioStart = TryAudioOperationAsync(StartRecordingAudio, "Could not start audio", retryStart: true);
         StartRecordingVideo();
         await audioStart;
 
@@ -1057,6 +1040,12 @@ public partial class Form1 : Form
             return;
         }
 
+        if (currentGameData.gameId is long knownId && (currentGameData.PendingAudio != null || currentGameData.PendingVideo != null))
+        {
+            try { currentGameData.MoveCompletedMedia(GetGamePath(knownId)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { AppendToLog($"Retrying capture move when saving the game. {ex.Message}"); }
+        }
         currentGameData.mediaTiming.AudioFileStartClockSeconds =
             _recordApplicationAudio.FileStartClockSeconds;
         currentGameData.mediaTiming.VideoFileStartClockSeconds =
@@ -1087,7 +1076,11 @@ public partial class Form1 : Form
             if (timing.VideoMaximumFrameCallbackGapSeconds > 0.5)
                 AppendToLog($"Video capture had a {timing.VideoMaximumFrameCallbackGapSeconds:F2}s frame delivery gap (details in MediaTiming.json).");
         }
-        currentGameData.mediaTiming.AudioCaptureError = _recordApplicationAudio.CaptureError;
+        if (recordAudioCheckbox.Checked && _recordApplicationAudio.CaptureError is { Length: > 0 } error)
+        {
+            currentGameData.mediaTiming.AudioCaptureError = error;
+            Recovery("Audio capture issue", error + " Check the saved audio before review.", "Open folder", OpenRecordingFolder);
+        }
         currentGameData.endTime = DateTime.Now;
     }
 
@@ -1133,7 +1126,9 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            AppendToLog($"Could not save game {gameId}: {ex.Message}");
+            pendingGameSaves.Add(new GameRecord(gameData, champSelectData, postGameData));
+            Recovery("Game save failed", $"Game {gameId} • {ex.Message} The session will retry unsaved games before closing.",
+                "Retry save", async () => await RetryGameSavesAsync());
         }
     }
 
@@ -1146,12 +1141,13 @@ public partial class Form1 : Form
 
         await CancelRecordingVideo();
 
-        DeleteCurrentGameMedia();
+        ReportIncompleteSave();
         ResetGameState();
     }
 
     private void ResetGameState()
     {
+        retryAudioRequested = false;
         currentChampSelectData = null;
         currentGameData = null;
         currentPostGameData = null;
@@ -1161,18 +1157,10 @@ public partial class Form1 : Form
         //Reset game id
         UpdateGameID();
 
-        string recordingDir = GetRecordingDir();
-
-        if (string.IsNullOrEmpty(recordingDir))
-        {
-            return;
-        }
-
-        RecordingFileCleanup.TryDelete(Path.Combine(recordingDir, "Current_Game_Audio.wav"), AppendToLog);
+        // Only paths belonging to a cancelled capture can still be attached here.
+        RecordingFileCleanup.TryDelete(currentAudioPath, AppendToLog);
         RecordingFileCleanup.TryDelete(currentVideoPath, AppendToLog);
-        currentVideoPath = null;
-        // Also tolerate a locked file left by the previous application version.
-        RecordingFileCleanup.TryDelete(Path.Combine(recordingDir, "Current_Game_Video.mp4"), AppendToLog);
+        currentAudioPath = currentVideoPath = null;
     }
 
     private void UpdateStatusLabel()
@@ -1251,12 +1239,16 @@ public partial class Form1 : Form
             folderTextBox.Text = dir;
         }
 
+        CreateRecordingFolders(dir);
+        return true;
+    }
+
+    private static void CreateRecordingFolders(string dir)
+    {
         Directory.CreateDirectory(Path.Combine(dir, "Sessions"));
         Directory.CreateDirectory(Path.Combine(dir, "Recordings"));
         Directory.CreateDirectory(Path.Combine(dir, "Transcriptions"));
         Directory.CreateDirectory(Path.Combine(dir, "Analysis"));
-
-        return true;
     }
 
     private string GetSessionPath()
@@ -1301,6 +1293,7 @@ public partial class Form1 : Form
     )
     {
         string gamePath = GetGamePath(gameId);
+        gameData.MoveCompletedMedia(gamePath);
         string draftPath = $"{gamePath}_DraftData.json";
 
         if (HasSavedGameData(draftPath, gamePath))
@@ -1310,7 +1303,12 @@ public partial class Form1 : Form
         }
 
         AppendToLog($"Saving game {gameId}.");
-        BackfillEnemyPicks(gameData, champSelectData);
+        if (champSelectData.postGameDraft)
+        {
+            if (!PostGameDraft.Fill(champSelectData, postGameData.postGameData, gameId))
+                AppendToLog("Post-game draft could not be mapped to both sides. Check team ownership and champion IDs.");
+        }
+        else BackfillEnemyPicks(gameData, champSelectData);
 
         if (saveRawDataCheckbox.Checked)
         {
@@ -1360,6 +1358,7 @@ public partial class Form1 : Form
         File.Move(tempDraftPath, draftPath, overwrite: true);
 
         AppendToLog($"Game {gameId} saved.");
+        _ = RunVideoRetentionAsync(gamePath);
     }
 
     private async Task SaveSessionData()
@@ -1451,6 +1450,7 @@ public partial class Form1 : Form
         allyTeamTextBox.Enabled = enemyTeamTextBox.Enabled = canEdit;
         sessionGameTypeCombo.Enabled = canEdit;
         recordVideoCheckbox.Enabled = recordAudioCheckbox.Enabled = canEdit;
+        UpdateAudioSourceControls();
         saveReplayCheckbox.Enabled = saveRawDataCheckbox.Enabled = canEdit;
         SetPrimaryActionEnabled(startRecordingButton, canEdit);
         stopRecordingButton.Enabled =
@@ -1493,40 +1493,6 @@ public partial class Form1 : Form
         SaveAppPreferences();
 
         ValidateRecordingDir();
-    }
-
-    private static int? FindDiscordRootProcessId()
-    {
-        var parents = new Dictionary<int, int>();
-
-        using var searcher = new ManagementObjectSearcher(
-            "SELECT ProcessId, ParentProcessId FROM Win32_Process " + "WHERE Name = 'Discord.exe'"
-        );
-
-        using var results = searcher.Get();
-
-        foreach (ManagementObject process in results)
-        {
-            using (process)
-            {
-                int id = checked((int)(uint)process["ProcessId"]);
-                int parent = checked((int)(uint)process["ParentProcessId"]);
-
-                parents[id] = parent;
-            }
-        }
-
-        int[] roots = parents
-            .Where(p => !parents.ContainsKey(p.Value))
-            .Select(p => p.Key)
-            .ToArray();
-
-        return roots.Length switch
-        {
-            0 => null,
-            1 => roots[0],
-            _ => throw new InvalidOperationException("Multiple Discord process trees were found."),
-        };
     }
 
     private async void Form1_FormClosing(object? sender, FormClosingEventArgs e)

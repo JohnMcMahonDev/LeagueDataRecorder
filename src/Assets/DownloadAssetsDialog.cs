@@ -31,7 +31,11 @@ internal sealed class DownloadAssetsDialog : Form
         notices.Click += (_, _) => OpenNotices(); close.Click += (_, _) => Close(); retry.Click += async (_, _) => await RunAsync();
         actions.Controls.AddRange([close, retry, notices]); layout.Controls.Add(actions, 0, 3); Controls.Add(layout);
         AppTheme.Apply(this);
-        Shown += async (_, _) => await RunAsync(); FormClosing += (_, _) => cancellation.Cancel();
+        status.Text = bytes == 0 ? "All components are available." : "Features install missing components automatically on first use.";
+        retry.Text = "Install all";
+        retry.Enabled = bytes > 0;
+        close.Text = "Close";
+        FormClosing += (_, _) => cancellation.Cancel();
     }
     internal static void OpenNotices()
     {
@@ -67,7 +71,7 @@ internal sealed class DownloadAssetsDialog : Form
     private async Task RunAsync()
     {
         if (running || cancellation.IsCancellationRequested) return;
-        running = true; retry.Enabled = false;
+        running = true; retry.Enabled = false; retry.Text = "Retry"; close.Text = "Cancel";
         try
         {
             await AssetDownloads.EnsureAsync(ids, new Progress<DownloadProgress>(p =>

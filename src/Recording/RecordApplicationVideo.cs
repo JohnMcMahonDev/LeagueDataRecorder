@@ -20,6 +20,7 @@ namespace League_Data_Recorder
         private Task<(string? FilePath, string? Error)>? pendingStop;
 
         private bool stopTimedOut;
+        private bool preserveLateCapture;
 
         private readonly object videoTimingLock = new();
         public VideoRenderingSettings RenderingSettings { get; set; } = new();
@@ -276,7 +277,7 @@ namespace League_Data_Recorder
             }
         }
 
-        public async Task<string?> StopVideoRecordingAsync()
+        public async Task<string?> StopVideoRecordingAsync(bool keepOnTimeout = false)
         {
             await stopLock.WaitAsync();
 
@@ -300,6 +301,7 @@ namespace League_Data_Recorder
                 catch (TimeoutException ex)
                 {
                     stopTimedOut = true;
+                    preserveLateCapture |= keepOnTimeout;
                     TimingError = "Video finalization timed out; the recorder is still stopping.";
 
                     throw new TimeoutException(
@@ -315,6 +317,7 @@ namespace League_Data_Recorder
 
                 // The worker finished, including disposal.
                 bool discardResult = stopTimedOut;
+                bool preserve = preserveLateCapture;
 
                 ClearRecorderState();
 
@@ -327,7 +330,8 @@ namespace League_Data_Recorder
                 if (discardResult)
                 {
                     // A late result must not be assigned to a later game.
-                    RecordingFileCleanup.TryDelete(result.FilePath, message => Debug.WriteLine(message));
+                    if (!preserve)
+                        RecordingFileCleanup.TryDelete(result.FilePath, message => Debug.WriteLine(message));
 
                     return null;
                 }
@@ -389,6 +393,7 @@ namespace League_Data_Recorder
                 pendingStop = null;
                 capturePath = null;
                 stopTimedOut = false;
+                preserveLateCapture = false;
             }
         }
 
@@ -404,8 +409,8 @@ namespace League_Data_Recorder
                 var result = finishedStop.GetAwaiter().GetResult();
                 // A previous failed/timed-out capture must not poison the next
                 // game. Its unique temporary file is never reused.
-                RecordingFileCleanup.TryDelete(result.FilePath ?? capturePath,
-                    message => Debug.WriteLine(message));
+                if (!preserveLateCapture)
+                    RecordingFileCleanup.TryDelete(result.FilePath ?? capturePath, message => Debug.WriteLine(message));
             }
             finally
             {

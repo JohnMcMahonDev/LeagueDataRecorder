@@ -71,6 +71,7 @@ internal class ChampSelectData
     public DateTime startTime;
     public DateTime endTime;
 
+    public bool postGameDraft;
     public List<int> allyBans = new List<int>();
     public List<int> allyPicks = new List<int>();
     public List<int> enemyBans = new List<int>();
@@ -119,6 +120,24 @@ internal class GameData
     public GameMediaTiming mediaTiming = new GameMediaTiming();
 
     public long? gameId;
+
+    [JsonIgnore] internal string? PendingAudio;
+    [JsonIgnore] internal string? PendingVideo;
+
+    internal void MoveCompletedMedia(string gamePath)
+    {
+        // Each successful move is committed separately so a retry cannot overwrite a capture.
+        if (PendingAudio != null)
+        {
+            File.Move(PendingAudio, gamePath + "_Audio.wav");
+            PendingAudio = null;
+        }
+        if (PendingVideo != null)
+        {
+            File.Move(PendingVideo, gamePath + "_Video.mp4");
+            PendingVideo = null;
+        }
+    }
 
     public DateTime startTime;
     public DateTime endTime;

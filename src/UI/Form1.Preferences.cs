@@ -21,16 +21,14 @@ public partial class Form1
 
     private void InitializeSessionGameType()
     {
-        // Use the last flexible row for the extra setting without overlapping fixed rows.
-        settingsLayout.RowCount = 19;
-        settingsLayout.RowStyles[16] = new RowStyle(SizeType.Absolute, 26);
-        settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        settingsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        settingsLayout.Height += 64;
-        sessionGameTypeCombo = CreateGameTypeCombo("Scrim");
-        settingsLayout.Controls.Add(AnalysisLabel("Game type"), 0, 16);
-        settingsLayout.Controls.Add(sessionGameTypeCombo, 0, 17);
-        historyToolTip.SetToolTip(sessionGameTypeCombo, "Choose or type a game type. Applies to new games in this session and the Analysis filter.");
+        sessionGameTypeCombo = CreateGameTypeCombo(GameTypes.Unspecified);
+        Shown += (_, _) => BeginInvoke((Action)(() =>
+        {
+            if (IsDisposed || Disposing || sessionGameTypeCombo.DroppedDown) return;
+            if (sessionGameTypeCombo.ContainsFocus) startRecordingButton.Select();
+            sessionGameTypeCombo.Select(0, 0);
+        }));
+        historyToolTip.SetToolTip(sessionGameTypeCombo, "Choose or type a game type. Choose Scrim to include these games in Draft prep.");
     }
 
     private void LoadAppPreferences()
@@ -43,14 +41,23 @@ public partial class Form1
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         { AppendToLog("Could not restore saved preferences: " + ex.Message); }
-        folderTextBox.Text = saved.RecordingsFolder ?? "";
+        folderTextBox.Text = string.IsNullOrWhiteSpace(saved.RecordingsFolder)
+            ? PreferenceFiles.PathFor("Game data") : saved.RecordingsFolder;
+        if (string.IsNullOrWhiteSpace(saved.RecordingsFolder) || Directory.Exists(folderTextBox.Text))
+        {
+            try { CreateRecordingFolders(folderTextBox.Text); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            { AppendToLog("Choose a writable recording folder in Session setup. " + ex.Message); }
+        }
         allyTeamTextBox.Text = saved.AllyTeam ?? "Allies";
         enemyTeamTextBox.Text = saved.EnemyTeam ?? "Enemies";
         sessionGameTypeCombo.Text = GameTypes.Normalize(saved.GameType);
+        sessionGameTypeCombo.Select(0, 0);
         recordVideoCheckbox.Checked = saved.RecordVideo;
         hardwareVideoCheckbox.Checked = saved.UseHardwareVideoEncoding;
         SetVideoRenderingInputs(saved.Rendering ?? new());
         recordAudioCheckbox.Checked = saved.RecordAudio;
+        voiceSourceInput.SelectedItem = VoiceAudioSource.FromId(saved.VoiceSource);
         saveReplayCheckbox.Checked = saved.SaveReplay;
         saveRawDataCheckbox.Checked = saved.SaveRawData;
         pollingIntervalInput.Value = Math.Clamp(saved.PollingIntervalMs, pollingIntervalInput.Minimum, pollingIntervalInput.Maximum);
@@ -64,6 +71,7 @@ public partial class Form1
         }
         foreach (var text in new[] { folderTextBox, allyTeamTextBox, enemyTeamTextBox }) text.TextChanged += Changed;
         sessionGameTypeCombo.TextChanged += Changed;
+        voiceSourceInput.SelectedIndexChanged += Changed;
         foreach (var check in new[] { recordVideoCheckbox, hardwareVideoCheckbox, recordAudioCheckbox, saveReplayCheckbox, saveRawDataCheckbox })
             check.CheckedChanged += Changed;
         pollingIntervalInput.ValueChanged += Changed; gameExpireTimeInput.ValueChanged += Changed;
@@ -99,6 +107,7 @@ public partial class Form1
                 UseHardwareVideoEncoding = hardwareVideoCheckbox.Checked,
                 Rendering = ReadVideoRenderingSettings(),
                 RecordAudio = recordAudioCheckbox.Checked, SaveReplay = saveReplayCheckbox.Checked, SaveRawData = saveRawDataCheckbox.Checked,
+                VoiceSource = SelectedVoiceSource.Id,
                 PollingIntervalMs = pollingIntervalInput.Value, GameExpirySeconds = gameExpireTimeInput.Value,
             });
             appPreferencesDirty = appPreferencesSaveError = false;

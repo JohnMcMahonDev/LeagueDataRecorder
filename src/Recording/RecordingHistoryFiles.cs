@@ -57,7 +57,7 @@ internal static class RecordingHistoryFiles
                 Directory.Delete(target, recursive: true);
     }
 
-    private static void InspectTree(DirectoryInfo folder)
+    internal static void InspectTree(DirectoryInfo folder)
     {
         RejectLink(folder);
         if (!folder.Exists)
@@ -70,14 +70,14 @@ internal static class RecordingHistoryFiles
         }
     }
 
-    private static void RejectLink(FileSystemInfo entry)
+    internal static void RejectLink(FileSystemInfo entry)
     {
         if (
             entry.LinkTarget is not null
             || (entry.Exists && (entry.Attributes & System.IO.FileAttributes.ReparsePoint) != 0)
         )
             throw new IOException(
-                $"Deletion stopped because this game path contains a linked file or folder: {entry.FullName}"
+                $"Operation stopped because this game path contains a linked file or folder: {entry.FullName}"
             );
     }
 }

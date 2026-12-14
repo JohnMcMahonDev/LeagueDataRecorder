@@ -66,7 +66,7 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
             {
                 "DragonKill" => Text(e, "DragonType").Equals("Elder", StringComparison.OrdinalIgnoreCase) ? "elder" : "dragon",
                 "BaronKill" => "baron", "HeraldKill" => "herald", "HordeKill" or "VoidGrubKill" or "VoidGrubsKill" => "grubs",
-                "AtakhanKill" => "atakhan", "TurretKilled" or "TurretKill" => "tower", "InhibKilled" or "InhibitorKilled" => "inhibitor",
+                "TurretKilled" or "TurretKill" => "tower", "InhibKilled" or "InhibitorKilled" => "inhibitor",
                 "NexusKilled" or "NexusDestroyed" => "nexus", _ => ""
             };
             if (kind.Length == 0 || Number(e, "EventTime") is not double at || at < 0 || !double.IsFinite(at + videoShift)) continue;
@@ -94,7 +94,7 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
             {
                 "dragon" => Text(e, "DragonType") is { Length: > 0 } dragon ? dragon + " dragon" : "Dragon",
                 "elder" => "Elder dragon", "baron" => "Baron", "herald" => "Rift Herald", "grubs" => "Void grub",
-                "tower" => "Tower destroyed", "inhibitor" => "Inhibitor destroyed", "nexus" => "Nexus destroyed", _ => "Atakhan"
+                "tower" => "Tower destroyed", "inhibitor" => "Inhibitor destroyed", "nexus" => "Nexus destroyed", _ => "Objective"
             };
             cues.Add(new("taken|" + key, at + videoShift, at, kind, label, side, owner, killer, target));
         }

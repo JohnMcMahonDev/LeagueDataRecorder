@@ -7,17 +7,18 @@ internal static class AppTheme
     internal static readonly Color Background = Color.FromArgb(18, 21, 27);
     internal static readonly Color Surface = Color.FromArgb(25, 29, 37);
     internal static readonly Color Inset = Color.FromArgb(20, 24, 31);
-    internal static readonly Color Raised = Color.FromArgb(34, 40, 51);
-    internal static readonly Color Border = Color.FromArgb(49, 57, 71);
-    internal static readonly Color Hover = Color.FromArgb(43, 51, 65);
-    internal static readonly Color Selection = Color.FromArgb(36, 56, 82);
-    internal static readonly Color Primary = Color.FromArgb(54, 101, 170);
-    internal static readonly Color PrimaryHover = Color.FromArgb(66, 118, 194);
-    internal static readonly Color Text = Color.FromArgb(227, 232, 241);
-    internal static readonly Color Muted = Color.FromArgb(157, 169, 188);
-    internal static readonly Color Accent = Color.FromArgb(146, 184, 239);
-    internal static readonly Color Success = Color.FromArgb(123, 204, 167);
-    internal static readonly Color Error = Color.FromArgb(235, 147, 155);
+    internal static readonly Color Raised = Color.FromArgb(39, 48, 62);
+    internal static readonly Color Border = Color.FromArgb(52, 63, 79);
+    internal static readonly Color ControlBorder = Color.FromArgb(92, 110, 136);
+    internal static readonly Color Hover = Color.FromArgb(51, 66, 86);
+    internal static readonly Color Selection = Color.FromArgb(36, 65, 99);
+    internal static readonly Color Primary = Color.FromArgb(37, 96, 167);
+    internal static readonly Color PrimaryHover = Color.FromArgb(44, 109, 182);
+    internal static readonly Color Text = Color.FromArgb(238, 242, 249);
+    internal static readonly Color Muted = Color.FromArgb(174, 187, 206);
+    internal static readonly Color Accent = Color.FromArgb(141, 201, 255);
+    internal static readonly Color Success = Color.FromArgb(114, 218, 181);
+    internal static readonly Color Error = Color.FromArgb(255, 153, 162);
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styled = new();
 
@@ -49,7 +50,7 @@ internal static class AppTheme
             }
             if (root is ComboBox combo)
             {
-                combo.BackColor = Inset;
+                combo.BackColor = combo.DropDownStyle == ComboBoxStyle.DropDownList ? Raised : Inset;
                 combo.ForeColor = Text;
                 combo.FlatStyle = FlatStyle.Flat;
             }
@@ -69,7 +70,7 @@ internal static class AppTheme
             {
                 button.FlatAppearance.MouseOverBackColor = Hover;
                 button.FlatAppearance.MouseDownBackColor = Selection;
-                button.FlatAppearance.BorderColor = Border;
+                if (button is not DarkButton) button.FlatAppearance.BorderColor = ControlBorder;
                 button.UseVisualStyleBackColor = false;
             }
             root.ControlAdded += (_, e) => { if (e.Control is { } child) Apply(child); };
@@ -137,7 +138,58 @@ public sealed class WorkspaceTabs : TabControl
 {
     private bool runtimeNavigation;
 
-    public WorkspaceTabs() { }
+    // A TabControl's own DoubleBuffered flag does not cover child HWNDs. Compose
+    // just the transition, then return playback and scrolling to normal painting.
+    private const int ExtendedStyle = -20, Composited = 0x02000000;
+    private System.Windows.Forms.Timer? releaseBuffer;
+    private bool addedBuffer;
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int WindowStyle(IntPtr window, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    private static extern int SetWindowStyle(IntPtr window, int index, int value);
+
+    protected override void OnSelecting(TabControlCancelEventArgs e)
+    {
+        BufferNextPaint();
+        base.OnSelecting(e);
+    }
+
+    internal void BufferNextPaint()
+    {
+        if (!runtimeNavigation || !IsHandleCreated || !Visible || DesignMode || IsDisposed || Disposing) return;
+        if (releaseBuffer == null)
+        {
+            releaseBuffer = new System.Windows.Forms.Timer { Interval = 80 };
+            releaseBuffer.Tick += (_, _) =>
+            {
+                releaseBuffer.Stop();
+                if (addedBuffer && IsHandleCreated)
+                    SetWindowStyle(Handle, ExtendedStyle, WindowStyle(Handle, ExtendedStyle) & ~Composited);
+                addedBuffer = false;
+            };
+        }
+        releaseBuffer.Stop();
+        int style = WindowStyle(Handle, ExtendedStyle);
+        if ((style & Composited) == 0)
+        {
+            SetWindowStyle(Handle, ExtendedStyle, style | Composited);
+            addedBuffer = true;
+        }
+        releaseBuffer.Start();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        releaseBuffer?.Stop();
+        addedBuffer = false;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { releaseBuffer?.Dispose(); releaseBuffer = null; }
+        base.Dispose(disposing);
+    }
 
     protected override CreateParams CreateParams
     {

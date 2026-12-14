@@ -15,7 +15,8 @@ public partial class Form1
 
     private void InitializeVideoReview()
     {
-        InitializeCommsShareDisplay();
+        commsTitle.Text = "Voice transcript";
+        commsHeadingLayout.ColumnStyles[1].Width = 144;
         commsLoading = LoadingOverlay.Attach(commsPanel);
         // Create the browser only at runtime; Visual Studio's designer stays a
         // plain WinForms layout and does not start a browser or require media.
@@ -53,7 +54,7 @@ public partial class Form1
     private async Task RefreshMatchHistoryAsync(string? path, int request, Task mediaReady)
     {
         matchHistoryLoad?.Cancel();
-        if (path is null) return;
+        if (path is null || !File.Exists(path + "_ParsedPostGameData.json")) return;
         string name = Path.GetFileName(path);
         if (!name.StartsWith("Game_", StringComparison.OrdinalIgnoreCase) || !long.TryParse(name[5..], out long id)) return;
         using var cts = new CancellationTokenSource(); matchHistoryLoad = cts;
@@ -78,6 +79,7 @@ public partial class Form1
 
     private async Task RetryMatchTimelineForProcessingAsync(string path, CancellationToken token = default)
     {
+        if (!File.Exists(path + "_ParsedPostGameData.json")) return;
         string name = Path.GetFileName(path);
         if (!name.StartsWith("Game_", StringComparison.OrdinalIgnoreCase) || !long.TryParse(name[5..], out long id) || id <= 0)
         {
@@ -146,7 +148,8 @@ public partial class Form1
         string status = transcript is null ? "No transcript yet. Select Transcribe to add comms." :
             captions.Count == 0 ? "This transcript has no timed speech to display." : "";
         var calls = VideoCallTimeline.Build(callFindings, roles, champions, VideoPortrait);
-        videoReview.SetComms(gamePath, captions, status, transcript?.AudioTimelineShiftSeconds ?? 0, calls, tone);
+        var bookmarks = transcript is null ? [] : TranscriptTools.Bookmarks(TranscriptPostProcessor.GroupForDisplay(transcript.Words ?? []));
+        videoReview.SetComms(gamePath, captions, status, transcript?.AudioTimelineShiftSeconds ?? 0, calls, tone, bookmarks);
         if (report is not null) videoReview.SetPreparation(gamePath, report.Preparation);
         else await UpdatePreparationPreviewAsync(gamePath, transcript, request);
         if (request != commsRequestId || IsDisposed || Disposing) return;

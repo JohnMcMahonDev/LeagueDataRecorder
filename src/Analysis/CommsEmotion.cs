@@ -38,6 +38,11 @@ public static partial class TranscribeAudio
                 log?.Invoke($"Team Outlook is current ({saved!.WindowSeconds}s context); keeping the existing emotion analysis ({saved.Engine}).");
                 return new(reportPath, false, null);
             }
+            if (options.DownloadOnDemand)
+            {
+                await AssetDownloads.RequireAsync(["emotion", "ffmpeg"], log, cancellationToken).ConfigureAwait(false);
+                modelHash ??= await CommsEmotion.ModelHashAsync(modelPath, cancellationToken).ConfigureAwait(false);
+            }
             if (modelHash is null)
                 throw new FileNotFoundException("Comms Tone model is not installed. Download the missing emotion model using Downloads / notices, or place it at "
                     + modelPath + ". Open Downloads / notices, then select Transcribe again.");
@@ -283,6 +288,7 @@ internal sealed class EmotionPcmReader : IDisposable
 
 public sealed record EmotionInferenceOptions
 {
+    internal bool DownloadOnDemand { get; init; }
     public bool Enabled { get; init; } = true;
     public string ModelPath { get; init; } = AssetPaths.Resolve("models/emotion/audeering/model.onnx");
     public bool ForceRegenerate { get; init; }

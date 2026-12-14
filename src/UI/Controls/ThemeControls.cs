@@ -17,7 +17,7 @@ public sealed class DarkButton : Button
     public bool NavigationSelected
     {
         get => navigationSelected;
-        set { navigationSelected = value; Invalidate(); }
+        set { if (navigationSelected != value) { navigationSelected = value; Invalidate(); } }
     }
 
     public DarkButton()
@@ -68,7 +68,7 @@ public sealed class DarkButton : Button
         Color fill = !Enabled ? AppTheme.Inset : pressed ? AppTheme.Selection :
             hovered ? primary ? AppTheme.PrimaryHover : AppTheme.Hover : BackColor;
         Color border = Focused && ShowFocusCues ? AppTheme.Accent :
-            navigationSelected ? AppTheme.Primary : primary && Enabled ? fill : AppTheme.Border;
+            navigationSelected ? AppTheme.Primary : primary && Enabled ? fill : Enabled ? AppTheme.ControlBorder : AppTheme.Border;
         var bounds = new RectangleF(.5F, .5F, Width - 1F, Height - 1F);
         using var path = ThemeDrawing.RoundedRectangle(bounds, ThemeDrawing.Px(this, 5));
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -93,12 +93,15 @@ public sealed class DarkButton : Button
         if (!UseMnemonic) flags |= TextFormatFlags.NoPrefix;
         else if (!ShowKeyboardCues) flags |= TextFormatFlags.HidePrefix;
         TextRenderer.DrawText(e.Graphics, Text, Font, textBounds,
-            Enabled ? ForeColor : AppTheme.Muted, flags);
+            Enabled ? primary ? Color.White : ForeColor : AppTheme.Muted, flags);
     }
 }
 
 public sealed class DarkComboBox : ComboBox
 {
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Emphasized { get; set; }
+
     public DarkComboBox()
     {
         DrawMode = DrawMode.OwnerDrawFixed;
@@ -114,7 +117,7 @@ public sealed class DarkComboBox : ComboBox
         if (e.Bounds.Width <= 0 || e.Bounds.Height <= 0) return;
         bool inField = (e.State & DrawItemState.ComboBoxEdit) != 0;
         bool selected = !inField && (e.State & DrawItemState.Selected) != 0;
-        using var brush = new SolidBrush(selected ? AppTheme.Selection : BackColor);
+        using var brush = new SolidBrush(selected || inField && Emphasized && Enabled ? AppTheme.Selection : BackColor);
         e.Graphics.FillRectangle(brush, e.Bounds);
         string label = (e.Index >= 0 && e.Index < Items.Count ? GetItemText(Items[e.Index]) : Text) ?? "";
         var textBounds = Rectangle.Inflate(e.Bounds, -ThemeDrawing.Px(this, 7), 0);
@@ -126,10 +129,41 @@ public sealed class DarkComboBox : ComboBox
 
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnDropDown(EventArgs e) { base.OnDropDown(e); Invalidate(); }
+    protected override void OnDropDownClosed(EventArgs e) { base.OnDropDownClosed(e); Invalidate(); }
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr ForwardWheel(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("gdi32.dll")] private static extern IntPtr GetStockObject(int index);
+    [DllImport("gdi32.dll")] private static extern uint SetDCBrushColor(IntPtr dc, int color);
+    [DllImport("gdi32.dll")] private static extern uint SetBkColor(IntPtr dc, int color);
+    [DllImport("gdi32.dll")] private static extern uint SetTextColor(IntPtr dc, int color);
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x020A && !DroppedDown) // WM_MOUSEWHEEL
+        {
+            for (Control? c = Parent; c != null; c = c.Parent)
+                if (c is ScrollableControl { AutoScroll: true, VerticalScroll.Visible: true })
+                {
+                    ForwardWheel(c.Handle, m.Msg, m.WParam, m.LParam);
+                    break;
+                }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        // Editable combos have a native child edit. Owner drawing covers only
+        // the popup. The child requests its own colors on focus and enable changes.
+        if (DropDownStyle == ComboBoxStyle.DropDown && m.Msg is 0x0133 or 0x0138 && m.WParam != IntPtr.Zero)
+        {
+            int fill = ColorTranslator.ToWin32(AppTheme.Inset);
+            SetTextColor(m.WParam, ColorTranslator.ToWin32(Enabled ? AppTheme.Text : AppTheme.Muted));
+            SetBkColor(m.WParam, fill);
+            SetDCBrushColor(m.WParam, fill);
+            m.Result = GetStockObject(18); // DC_BRUSH, owned by Windows
+            return;
+        }
         base.WndProc(ref m);
         if ((m.Msg is 0x000F or 0x0085) && IsHandleCreated) // WM_PAINT / WM_NCPAINT
         {
@@ -146,13 +180,16 @@ public sealed class DarkComboBox : ComboBox
     private void DrawChrome(Graphics graphics)
     {
         if (Width < 2 || Height < 2) return;
-        int arrowWidth = SystemInformation.VerticalScrollBarWidth + ThemeDrawing.Px(this, 4);
+        int arrowWidth = SystemInformation.VerticalScrollBarWidth + ThemeDrawing.Px(this, 6);
         var arrow = new Rectangle(Width - arrowWidth - 1, 1, arrowWidth, Height - 2);
-        using (var brush = new SolidBrush(Enabled ? AppTheme.Raised : AppTheme.Inset))
+        using (var brush = new SolidBrush(Enabled ? Emphasized ? AppTheme.Selection : AppTheme.Raised : AppTheme.Inset))
             graphics.FillRectangle(brush, arrow);
+        using var divider = new Pen(Enabled ? AppTheme.ControlBorder : AppTheme.Border);
+        graphics.DrawLine(divider, arrow.Left, 4, arrow.Left, Height - 5);
         ThemeDrawing.Chevron(graphics, new Point(arrow.Left + arrow.Width / 2, Height / 2),
-            ThemeDrawing.Px(this, 4), false, Enabled ? AppTheme.Muted : AppTheme.Border);
-        using var pen = new Pen(Focused ? AppTheme.Accent : AppTheme.Border);
+            ThemeDrawing.Px(this, 4), false, Enabled ? AppTheme.Accent : AppTheme.Muted);
+        using var pen = new Pen(Enabled && (Focused || DroppedDown) ? AppTheme.Accent :
+            Enabled ? Emphasized ? AppTheme.Primary : AppTheme.ControlBorder : AppTheme.Border);
         graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
     }
 }
@@ -192,7 +229,7 @@ public sealed class DarkDateTimePicker : DateTimePicker
             ThemeDrawing.CheckBox(e.Graphics, box, Checked, Enabled);
             left = box.Right + padding;
         }
-        int arrowWidth = SystemInformation.VerticalScrollBarWidth + ThemeDrawing.Px(this, 4);
+        int arrowWidth = SystemInformation.VerticalScrollBarWidth + ThemeDrawing.Px(this, 6);
         var arrow = new Rectangle(Width - arrowWidth - 1, 1, arrowWidth, Height - 2);
         using (var brush = new SolidBrush(Enabled ? AppTheme.Raised : AppTheme.Inset))
             e.Graphics.FillRectangle(brush, arrow);

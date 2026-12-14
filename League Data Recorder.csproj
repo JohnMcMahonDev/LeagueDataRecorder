@@ -89,4 +89,19 @@
       CopyToPublishDirectory="PreserveNewest"
     />
   </ItemGroup>
+  <!-- Keep local settings out of the package. The marker contains only a random profile identifier. -->
+  <Target Name="ExcludePersonalSettings" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ResolvedFileToPublish.RelativePath)', '(?i)(^|[\\/])(app-settings|transcription-settings|transcription-device|player-settings|storage|opgg-region|bookmarked-games|game-shares)\.json$'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="InitializePublishedPreferences" AfterTargets="Publish">
+    <PropertyGroup>
+      <_PublishProfileKey Condition="'$(FreshPublishProfile)' != 'false'">$([System.Guid]::NewGuid().ToString('N'))</_PublishProfileKey>
+      <_PublishProfileKey Condition="'$(FreshPublishProfile)' == 'false'">shared</_PublishProfileKey>
+    </PropertyGroup>
+    <WriteLinesToFile File="$([System.IO.Path]::Combine('$(PublishDir)', 'recorder.profile'))"
+                      Lines="$(_PublishProfileKey)" Overwrite="true" />
+  </Target>
 </Project>

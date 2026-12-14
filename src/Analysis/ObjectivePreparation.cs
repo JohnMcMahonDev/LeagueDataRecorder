@@ -6,13 +6,13 @@ namespace League_Data_Recorder;
 
 internal sealed record ObjectiveMention(string Kind, double GameTime, string Text);
 internal sealed record ObjectivePreparationWindow(string Id, string Kind, string Label, double Start,
-    double End, double? Spawn, string Side, double? LeadSeconds, string Evidence);
+    double End, double? Spawn, string Side, double? LeadSeconds, string Evidence, bool IsSoul = false);
 internal sealed record ObjectivePreparationReport(IReadOnlyList<ObjectivePreparationWindow> Windows, string Status);
 
 internal static class ObjectivePreparation
 {
     internal const string Method = "First epic-objective mention through its recorded capture by either team. Informational mentions count; instructions to avoid an objective are excluded. One window per grub camp. Preparation lead = spawn minus first mention; negative means mentioned after spawn. Missing mentions or spawn times are excluded. Timing is approximate.";
-    private static readonly Regex Mention = new(@"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|soul|baron(?:\s+nashor)?|nashor|nash|rift\s+herald|herald|shelly|void\s*grubs?|grubs?|atakhan)\b",
+    private static readonly Regex Mention = new(@"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|soul|baron(?:\s+nashor)?|nashor|nash|rift\s+herald|herald|shelly|void\s*grubs?|grubs?)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     internal static List<ObjectiveMention> Mentions(IEnumerable<WordResult> words, double offset)
     {
@@ -59,7 +59,7 @@ internal static class ObjectivePreparation
         using var draft = Open(path + "_DraftData.json");
         var p = post?.RootElement ?? default;
         var original = payload?.RootElement ?? raw?.RootElement ?? default;
-        var captures = Captures(live?.RootElement ?? default, p, timeline?.RootElement ?? default);
+        var captures = Captures(live?.RootElement ?? default, p, timeline?.RootElement ?? Get(p, "timeline"));
         var d = MatchGoldHistory.Unwrap(details?.RootElement ?? default);
         var patch = GamePatch.FromJson(d) ?? GamePatch.FromJson(p) ?? GamePatch.FromJson(original) ??
             GamePatch.FromJson(live?.RootElement ?? default);
@@ -73,14 +73,17 @@ internal static class ObjectivePreparation
         var sources = new[] { info, Get(live?.RootElement ?? default, "gameInfo"), d, original };
         string mode = sources.Select(e => Get(e, "gameMode").ToString()).FirstOrDefault(v => v.Length > 0) ?? "";
         double? queue = sources.Select(e => Number(e, "queueId")).FirstOrDefault(q => q.HasValue);
-        bool nonstandard = mode.Length > 0 && !mode.Equals("CLASSIC", StringComparison.OrdinalIgnoreCase) ||
-            queue.HasValue && queue is not (-1 or 0 or 400 or 410 or 420 or 430 or 440 or 700 or 830 or 840 or 850) ||
-            sources.Any(e => Get(e, "gameMutators") is { ValueKind: JsonValueKind.Array } m && m.GetArrayLength() > 0);
+        // Custom scrims can carry queue/mutator metadata even on standard CLASSIC Rift.
+        // Explicit map + mode take precedence over the incomplete list of queue IDs.
+        bool classic = mode.Equals("CLASSIC", StringComparison.OrdinalIgnoreCase);
+        bool nonstandard = mode.Length > 0 && !classic ||
+            !classic && (queue.HasValue && queue is not (-1 or 0 or 400 or 410 or 420 or 430 or 440 or 700 or 830 or 840 or 850) ||
+            sources.Any(e => Get(e, "gameMutators") is { ValueKind: JsonValueKind.Array } m && m.GetArrayLength() > 0));
         // Epic-monster records identify the Rift when older saves omit map metadata.
         bool recoveredMap = map is null && !nonstandard && captures.Any(c => c.Kind is "dragon" or "baron" or "herald" or "grubs");
         if (recoveredMap) map = 11;
         if (nonstandard) map = null;
-        var t = MatchGoldHistory.Unwrap(timeline?.RootElement ?? default);
+        var t = MatchGoldHistory.Unwrap(timeline?.RootElement ?? Get(p, "timeline"));
         var frames = Items(t.ValueKind == JsonValueKind.Array ? t : Get(t, "frames"));
         // Objective history need only begin before the first possible epic
         // spawn. LCU histories often start with a one-minute frame, not time zero.
@@ -127,7 +130,7 @@ internal static class ObjectivePreparation
             dragonCounts[team] = dragonCounts.GetValueOrDefault(team) + 1;
             if (dragonHistoryKnown && dragonCounts[team] == 4 && soul is null) soul = e.GameTime;
         }
-        foreach (string kind in new[] { "dragon", "baron", "herald", "grubs", "elder", "atakhan" })
+        foreach (string kind in new[] { "dragon", "baron", "herald", "grubs", "elder" })
         {
             var kills = captures.Where(e => e.Kind == kind).OrderBy(e => e.GameTime).ToArray();
             var cycles = new List<List<VideoObjectiveTakenCue>>();
@@ -151,7 +154,6 @@ internal static class ObjectivePreparation
                     "baron" => i > 0 ? previous - .001 + 360 : spawnRules ? season2026 ? 1200 : 1500 : null,
                     "herald" => spawnRules && i == 0 ? 900 : null,
                     "grubs" => spawnRules && i == 0 ? 480 : null,
-                    "atakhan" => season2025 && i == 0 ? 1200 : null,
                     "elder" => i == 0 ? soul + 360 : previous - .001 + 360,
                     _ => null
                 };
@@ -161,7 +163,7 @@ internal static class ObjectivePreparation
                 if (first is not null)
                     windows.Add(new(taken.Id, kind, kind == "grubs" ? "Void grub camp" : taken.Label,
                         first.GameTime, taken.GameTime, spawn, cycle.Select(c => c.Side).Distinct().Count() == 1 ? taken.Side : "unknown",
-                        spawn - first.GameTime, first.Text));
+                        spawn - first.GameTime, first.Text, kind == "dragon" && soul == taken.GameTime));
                 previous = taken.GameTime + .001;
             }
         }
@@ -169,7 +171,7 @@ internal static class ObjectivePreparation
             ? datedRules ? " Initial spawn times use the season identified by the saved match date." : " Spawn times use the saved patch's Summoner's Rift rules."
             : $" Patch-specific initial spawn times are unavailable for saved patch '{version}' / map '{mapId}'. Known drake and respawn intervals remain usable on Summoner's Rift.") +
             (windows.Count > 0 && windows.All(w => !w.LeadSeconds.HasValue)
-                ? " Preparation mentions and captures are present, but their spawn times could not be established. Open League and refresh this game's match data." : "") +
+                ? " The measured window is available in Stats. A lead before spawn cannot be established." : "") +
             (windows.Count == 0 ? " No timed objective mention could be paired with a recorded capture." : ""));
     }
 
@@ -185,13 +187,20 @@ internal static class ObjectivePreparation
                 string monster = Get(e, "monsterType").ToString(), sub = Get(e, "monsterSubType").ToString();
                 string kind = monster switch
                 { "DRAGON" => sub == "ELDER_DRAGON" ? "elder" : "dragon", "BARON_NASHOR" => "baron",
-                    "RIFTHERALD" => "herald", "HORDE" or "VOID_GRUB" => "grubs", "ATAKHAN" => "atakhan", _ => "" };
+                    "RIFTHERALD" => "herald", "HORDE" or "VOID_GRUB" => "grubs", _ => "" };
                 if (kind.Length == 0 || ms < 0) continue;
                 double time = ms / 1000;
-                if (result.Any(c => c.Kind == kind && Math.Abs(c.GameTime - time) <= 2)) continue;
                 int? team = (int?)Number(e, "killerTeamId");
                 if (team is not (100 or 200)) team = null;
                 string side = team.HasValue && ally.HasValue ? team == ally ? "ally" : "enemy" : "unknown";
+                int previous = result.FindIndex(c => c.Kind == kind && Math.Abs(c.GameTime - time) <= 2 &&
+                    (team is null || c.TeamId is null || c.TeamId == team));
+                if (previous >= 0)
+                {
+                    if (result[previous].TeamId is null && team.HasValue)
+                        result[previous] = result[previous] with { TeamId = team, Side = side };
+                    continue;
+                }
                 result.Add(new("match|" + kind + "|" + ms, time, time, kind,
                     char.ToUpperInvariant(kind[0]) + kind[1..], side, team, "", ""));
             }
@@ -200,7 +209,7 @@ internal static class ObjectivePreparation
     private static string Kind(string value) => value.ToLowerInvariant() switch
     { var s when s.StartsWith("elder") => "elder", "dragon" or "drake" or "soul" => "dragon",
         var s when s.StartsWith("baron") || s is "nash" or "nashor" => "baron",
-        "herald" or "rift herald" or "shelly" => "herald", var s when s.Contains("grub") => "grubs", _ => "atakhan" };
+        "herald" or "rift herald" or "shelly" => "herald", var s when s.Contains("grub") => "grubs", _ => "" };
     private static JsonDocument? PostPayload(JsonElement root)
     {
         string text = Get(root, "postGameData").ToString();

@@ -13,54 +13,99 @@ internal sealed class AnalysisDataset
 
 internal sealed class AnalysisTeamGame
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    internal TeamMoments Moments { get; set; } = new();
     internal ObjectivePreparationReport Preparation { get; set; } = new([], "");
+    [System.Text.Json.Serialization.JsonInclude]
     internal string RecordingPath { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal GamePatch? Patch { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal bool? IsPlayerTeam { get; init; }
     internal double? Outlook { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal string GameId { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string TeamKey { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string TeamName { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string OpponentKey { get; set; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string OpponentName { get; set; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal int TeamId { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal string GameType { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal DateTime? PlayedAt { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Minutes { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal bool? Won { get; init; }
-    internal List<AnalysisPlayerGame> Players { get; } = new();
-    internal Dictionary<string, bool?> Objectives { get; } = new(StringComparer.Ordinal);
+    [System.Text.Json.Serialization.JsonInclude]
+    internal List<AnalysisPlayerGame> Players { get; init; } = new();
+    [System.Text.Json.Serialization.JsonInclude]
+    internal Dictionary<string, bool?> Objectives { get; init; } = new(StringComparer.Ordinal);
 }
 
 internal sealed class AnalysisPlayerGame
 {
+    internal double? DamagePerGold => Gold > 0 ? Damage / Gold : null;
+    [System.Text.Json.Serialization.JsonInclude]
+    internal double? GankDeaths { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal double? Picks { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal double? SoloDeaths { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal LaneSample? LaneAt10 { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal LaneSample? LaneAt15 { get; set; }
     internal double? KillParticipation => Game.Players.All(p => p.Kills.HasValue) && Game.Players.Sum(p => p.Kills) > 0
         && Kills.HasValue && Assists.HasValue ? (Kills + Assists) / Game.Players.Sum(p => p.Kills) : null;
     internal CommsAnalysisPlayer? Comms { get; set; }
     internal CommsAnalysisPlayer? Calls => CallsEnabled ? Comms : null;
     internal bool CallsEnabled { get; set; } = true;
-    internal AnalysisTeamGame Game { get; init; } = null!;
+    internal AnalysisTeamGame Game { get; set; } = null!;
+    [System.Text.Json.Serialization.JsonInclude]
     internal string Identity { get; set; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string Account { get; init; } = "";
-    internal int? ParticipantId { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal int? ParticipantId { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal string Name { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string Role { get; set; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string Champion { get; init; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal string OpponentChampion { get; set; } = "";
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Kills { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Deaths { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Assists { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Damage { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? DamageTaken { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Cs { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Gold { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
     internal double? Vision { get; init; }
 }
 
 internal sealed class AnalysisStatRow
 {
+    internal double? DamagePerGold { get; init; }
+    internal double? GankDeaths { get; init; }
+    internal double? Picks { get; init; }
+    internal double? SoloDeaths { get; init; }
     internal double? KillParticipation { get; init; }
     internal double? GoldDiff10 { get; init; }
     internal double? CsDiff10 { get; init; }
@@ -104,7 +149,7 @@ internal sealed class AnalysisStatRow
 
 internal static class GameAnalysis
 {
-    internal static readonly string[] ObjectiveNames = { "Dragon", "Soul", "Baron", "Herald", "Grubs", "Elder", "Atakhan" };
+    internal static readonly string[] ObjectiveNames = { "Dragon", "Soul", "Baron", "Herald", "Grubs", "Elder" };
     private const string PostSuffix = "_ParsedPostGameData.json";
 
     // Read the exact selected recording, independently of Analysis filters and
@@ -156,32 +201,44 @@ internal static class GameAnalysis
             { result.Warnings.Add($"{Path.GetFileName(folder)}: {ex.Message}"); }
         }
 
-        // Prefer the latest copy of a game, and count it once even if it was recorded twice.
-        var seenGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string path in files.OrderByDescending(File.GetLastWriteTimeUtc).ThenBy(x => x, StringComparer.Ordinal))
+        // Keep duplicate resolution deterministic even when one worker finishes sooner.
+        var sorted = files.OrderByDescending(File.GetLastWriteTimeUtc).ThenBy(x => x, StringComparer.Ordinal).ToArray();
+        var entries = new GameStatsCache.Snapshot[sorted.Length];
+        Parallel.For(0, sorted.Length, new ParallelOptions
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+            CancellationToken = cancellationToken
+        }, i =>
+        {
+            var path = sorted[i];
+            var local = new AnalysisDataset();
             try
             {
-                using var post = ReadJson(path);
                 string gamePath = path[..^PostSuffix.Length];
-                string id = Text(Get(post.RootElement, "gameInfo"), "gameId");
-                if (id.Length == 0) id = Path.GetFileName(gamePath);
-                if (seenGames.Contains(id)) { result.DuplicateGames++; continue; }
                 string sessionId = GetSessionId(Path.GetDirectoryName(path)!);
                 sessions.TryGetValue(sessionId, out var names);
-                var games = ReadTeams(post.RootElement, gamePath, id, sessionId, names, result);
-                if (games.Count == 0)
-                {
-                    result.Warnings.Add($"{Path.GetFileName(path)}: no usable team/player statistics.");
-                    continue;
-                }
-                ReadObjectives(gamePath, post.RootElement, games, result);
-                result.Games.AddRange(games);
-                seenGames.Add(id);
+                string stamp = GameStatsCache.Stamp(gamePath, names);
+                if (GameStatsCache.TryRead(gamePath, stamp) is { } cached) { entries[i] = cached; return; }
+                using var post = ReadJson(path);
+                string id = Text(Get(post.RootElement, "gameInfo"), "gameId");
+                if (id.Length == 0) id = Path.GetFileName(gamePath);
+                var games = ReadTeams(post.RootElement, gamePath, id, sessionId, names, local);
+                if (games.Count == 0) local.Warnings.Add($"{Path.GetFileName(path)}: no usable team/player statistics.");
+                else ReadObjectives(gamePath, post.RootElement, games, local);
+                entries[i] = new(stamp, games, local.Warnings);
+                if (games.Count > 0 && local.Warnings.Count == 0 && stamp == GameStatsCache.Stamp(gamePath, names))
+                    GameStatsCache.Save(gamePath, entries[i]);
             }
-            catch (Exception ex) when (IsDataError(ex))
-            { result.Warnings.Add($"{Path.GetFileName(path)}: {ex.Message}"); }
+            catch (Exception ex) when (IsDataError(ex) || ex is InvalidDataException or ArgumentException)
+            { entries[i] = new("", [], [$"{Path.GetFileName(path)}: {ex.Message}"]); }
+        });
+        var seenGames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            result.Warnings.AddRange(entry.Warnings);
+            if (entry.Games.Count == 0) continue;
+            if (!seenGames.Add(entry.Games[0].GameId)) { result.DuplicateGames++; continue; }
+            result.Games.AddRange(entry.Games);
         }
 
         // Join older name-only records to a PUUID only when the full Riot ID maps unambiguously.
@@ -274,6 +331,9 @@ internal static class GameAnalysis
         }
     }
 
+    internal static double? PerDeath(double? value, double? deaths) =>
+        deaths is >= 0 ? value / Math.Max(1d, deaths.Value) : null;
+
     private static AnalysisStatRow Aggregate(string key, string name, IEnumerable<AnalysisPlayerGame> source)
     {
         var players = source.ToList();
@@ -289,7 +349,11 @@ internal static class GameAnalysis
             Results = players.Count(p => p.Game.Won.HasValue),
             Kills = Average(players.Select(p => p.Kills)), Deaths = deaths,
             Assists = Average(players.Select(p => p.Assists)),
-            Kda = kdaGames.Count == 0 ? null : Divide(kdaGames.Sum(p => p.Kills + p.Assists), kdaGames.Sum(p => p.Deaths)),
+            Kda = kdaGames.Count == 0 ? null : PerDeath(kdaGames.Sum(p => p.Kills + p.Assists), kdaGames.Sum(p => p.Deaths)),
+            DamagePerGold = Average(players.Select(p => p.DamagePerGold)),
+            GankDeaths = Average(players.Select(p => p.GankDeaths)),
+            Picks = Average(players.Select(p => p.Picks)),
+            SoloDeaths = Average(players.Select(p => p.SoloDeaths)),
             KillParticipation = Average(players.Select(p => p.KillParticipation)),
             GoldDiff10 = Average(players.Select(p => p.LaneAt10?.Gold)),
             CsDiff10 = Average(players.Select(p => p.LaneAt10?.Cs)),
@@ -302,7 +366,7 @@ internal static class GameAnalysis
             CsPerMinute = Average(players.Select(p => Divide(p.Cs, p.Game.Minutes))),
             GoldPerMinute = Average(players.Select(p => Divide(p.Gold, p.Game.Minutes))),
             VisionPerMinute = Average(players.Select(p => Divide(p.Vision, p.Game.Minutes))),
-            DamagePerMinutePerDeath = Divide(damagePerMinute, deaths),
+            DamagePerMinutePerDeath = Average(players.Select(p => PerDeath(Divide(p.Damage, p.Game.Minutes), p.Deaths))),
             CommsShare = Average(players.Select(p => p.Comms?.Share / 100)),
             FightCommsShare = Average(players.Select(p => p.Comms?.FightShare / 100)),
             Callouts = Average(players.Select(p => p.Calls is { } c ? (double?)(c.SummonerCallouts + c.UltimateCallouts) : null)),
@@ -411,14 +475,16 @@ internal static class GameAnalysis
                 string playerName = Text(p, "riotIdGameName");
                 if (playerName.Length == 0) playerName = Text(p, "summonerName");
                 string tag = Text(p, "riotIdTagLine");
-                if (account.Length == 0) account = playerName + (tag.Length > 0 && !playerName.Contains('#') ? "#" + tag : "");
+                if (account.Length == 0) account = playerName;
+                if (account.Length > 0 && tag.Length > 0 && !account.Contains('#')) account += "#" + tag;
                 if (puuid.Length == 0 && account.Length == 0) continue;
                 if (account.Length == 0) account = "Player " + puuid[..Math.Min(8, puuid.Length)];
                 var stats = Get(p, "stats");
                 double? laneCs = Stat(stats, "totalMinionsKilled", "MINIONS_KILLED");
                 double? jungleCs = Stat(stats, "neutralMinionsKilled", "NEUTRAL_MINIONS_KILLED");
                 string role = Text(p, "detectedTeamPosition");
-                if (role.Length == 0) role = Text(p, "selectedPosition");
+                if (FormatRole(role) == "Unknown") role = new[] { "teamPosition", "individualPosition", "selectedPosition", "position" }
+                    .Select(k => Text(p, k)).FirstOrDefault(r => FormatRole(r) != "Unknown") ?? "";
                 game.Players.Add(new AnalysisPlayerGame
                 {
                     Game = game, Identity = puuid.Length > 0 ? "puuid:" + puuid.ToLowerInvariant() : "riot:" + account.ToLowerInvariant(),
@@ -450,7 +516,11 @@ internal static class GameAnalysis
                 if (matches.Length == 0 && player.ParticipantId.HasValue)
                     matches = lanes.Matchups.Where(m => m.ParticipantId == player.ParticipantId).ToArray();
                 var lane = matches.Length == 1 ? matches[0] : null;
-                if (lane is not null) player.Role = lane.Role;
+                if (lane is not null)
+                {
+                    player.Role = lane.Role;
+                    player.ParticipantId ??= lane.ParticipantId;
+                }
                 player.OpponentChampion = lane?.EnemyChampion ?? "";
                 player.LaneAt10 = lane?.AtMinute(10);
                 player.LaneAt15 = lane?.AtMinute(15);
@@ -476,6 +546,9 @@ internal static class GameAnalysis
         { data.Warnings.Add($"{Path.GetFileName(path)} objectives: {ex.Message}"); }
         using (live)
         {
+            try { TeamMetrics.Populate(path, post, live?.RootElement ?? default, games); }
+            catch (Exception ex) when (IsDataError(ex) || ex is InvalidDataException or ArgumentException)
+            { data.Warnings.Add($"{Path.GetFileName(path)} events: {ex.Message}"); }
             var eventsToken = live is null ? default : Get(live.RootElement, "events");
             var events = Array(eventsToken).ToList();
             bool complete = events.Any(e => Text(e, "EventName") == "GameStart") &&
@@ -488,7 +561,7 @@ internal static class GameAnalysis
                 string type = Text(e, "EventName");
                 string? objective = type switch
                 {
-                    "BaronKill" => "Baron", "HeraldKill" => "Herald", "HordeKill" or "VoidGrubKill" => "Grubs", "AtakhanKill" => "Atakhan",
+                    "BaronKill" => "Baron", "HeraldKill" => "Herald", "HordeKill" or "VoidGrubKill" => "Grubs",
                     "DragonKill" => Text(e, "DragonType").Equals("Elder", StringComparison.OrdinalIgnoreCase) ? "Elder" : "Dragon",
                     _ => null,
                 };
@@ -559,8 +632,8 @@ internal static class GameAnalysis
     private static bool IsDataError(Exception ex) => ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or OverflowException;
     private static JsonDocument ReadJson(string path)
     {
-        using var reader = new StreamReader(path); // Also handles older UTF-8 files with a BOM.
-        return JsonDocument.Parse(reader.ReadToEnd());
+        using var stream = File.OpenRead(path);
+        return JsonDocument.Parse(stream);
     }
     private static JsonElement Get(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var child) ? child : default;
     private static IEnumerable<JsonElement> Array(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : Enumerable.Empty<JsonElement>();

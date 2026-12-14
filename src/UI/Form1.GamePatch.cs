@@ -11,7 +11,7 @@ public partial class Form1
     {
         if (!recordingPatches.TryGetValue(path, out var patch))
             recordingPatches[path] = patch = GamePatch.Read(path);
-        return patch is null ? "Patch unknown" : (patch.IsBefore(latestKnownPatch) ? "⚠ OLD PATCH " : "Patch ") + patch.Label;
+        return patch is null ? "Patch unknown" : (patch.IsBefore(latestKnownPatch) ? "⚠ Old patch " : "Patch ") + patch.Label;
     }
 
     private void UpdateKnownPatch(string catalog)
@@ -31,9 +31,11 @@ public partial class Form1
         item.SubItems[1].Text = RecordingDurationLabel(item) + " · " + RecordingPatchLabel(item.Name);
         bool expired = IsRecordingPatchExpired(item.Name);
         item.UseItemStyleForSubItems = false;
-        item.ForeColor = expired ? AppTheme.Error : AppTheme.Text;
+        item.ForeColor = AppTheme.Text;
         item.SubItems[1].ForeColor = expired ? AppTheme.Error : AppTheme.Muted;
+        if (item.SubItems.Count > 2) item.SubItems[2].ForeColor = AppTheme.Text;
         item.ToolTipText = item.Text + " · " + item.SubItems[1].Text +
+            (item.SubItems.Count > 2 && item.SubItems[2].Text.Length > 0 ? " · " + item.SubItems[2].Text : "") +
             (IsRecordingPatchExpired(item.Name) ? " · Previous patch" : "");
     }
 

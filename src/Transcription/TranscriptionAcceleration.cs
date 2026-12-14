@@ -21,13 +21,10 @@ public enum TranscriptionDeviceMode
 public sealed record TranscriptionDevicePreferences
 {
     public TranscriptionDeviceMode Mode { get; init; } = TranscriptionDeviceMode.Auto;
+    [System.Text.Json.Serialization.JsonInclude]
+    internal NemoBackend PreferredNemoBackend { get; init; }
     public TranscriptionDeviceMode NemoMode { get; init; } = TranscriptionDeviceMode.Auto;
-    private static string SettingsPath =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "League Data Recorder",
-            "transcription-device.json"
-        );
+    private static string SettingsPath => PreferenceFiles.PathFor("transcription-device.json");
 
     public static TranscriptionDevicePreferences Load()
     {
@@ -66,9 +63,7 @@ public sealed record TranscriptionDevicePreferences
 
 public static class TranscriptionSettingsPreferences
 {
-    private static string SettingsPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "League Data Recorder", "transcription-settings.json");
+    private static string SettingsPath => PreferenceFiles.PathFor("transcription-settings.json");
 
     public static TranscriptionSettings Load()
     {
@@ -786,7 +781,7 @@ public static class NemoAcceleration
                 Executable = exe,
                 Diagnostics =
                 [
-                    "Copy the complete NeMo runtime bundle into runtime/nemo, including bin/nemo-speech.exe and its DLLs.",
+                    "The selected NeMo runtime downloads on first use. You can also install it from Settings → Downloads.",
                 ],
             };
         var file = new FileInfo(exe);
@@ -893,6 +888,8 @@ public static class NemoAcceleration
                 cpu ? "cpu"
                 : caps.CudaCompiled == true && caps.CudaDeviceAvailable
                     ? $"cuda:{options.NemoGpuDevice}"
+                : caps.VulkanCompiled == true && caps.GpuExpected
+                    ? $"vulkan:{options.NemoGpuDevice}"
                 : "auto";
             args.AddRange(["--device", device]);
         }
@@ -1072,7 +1069,7 @@ public static class NemoAcceleration
             run.ExitCode != 0
             && !cpu
             && options.NemoDeviceMode == TranscriptionDeviceMode.Auto
-            && caps.CanForceCpu
+            && !options.DownloadOnDemand && caps.CanForceCpu
         )
         {
             log?.Invoke("NeMo Auto/GPU attempt failed; retrying once with CPU.");

@@ -28,7 +28,7 @@ public partial class Form1
         devicesNavButton.AccessibleName = "Settings";
         devicesPageTab.Text = "Settings";
         devicesTitle.Text = "Settings";
-        appSubtitle.Text = "Record sessions · Review games · Analyze performance";
+        appSubtitle.Text = "Team recordings and analysis";
         navigationLayout.Controls.Remove(devicesNavButton);
         navigationLayout.ColumnCount = 3;
         navigationLayout.ColumnStyles.Clear();
@@ -93,27 +93,30 @@ public partial class Form1
         AddWorkspaceControl(recordingLayout, home, 0, 2);
         settingsTitle.Text = "Session setup";
         InitializeSessionGameType();
-        var setupScroll = new DarkSurface { Dock = DockStyle.Fill, AutoScroll = true, Margin = new Padding(0, 0, 12, 0) };
-        settingsPanel.Dock = DockStyle.Top;
-        settingsPanel.Height = settingsLayout.Height + 40;
-        setupScroll.Controls.Add(settingsPanel);
-        home.Controls.Add(setupScroll, 0, 0);
-        var activity = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        InitializeAudioSourceSettings();
+        InitializeGlobalRegion();
+        BuildSessionSetup();
+        home.Controls.Add(settingsPanel, 0, 0);
+        var activity = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
         activity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
+        activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 124));
         activity.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         recordingSummary = new Label { Dock = DockStyle.Fill, ForeColor = AppTheme.Muted,
             AutoEllipsis = true, Padding = new Padding(12, 6, 12, 6), BackColor = AppTheme.Surface };
         activity.Controls.Add(recordingSummary, 0, 0);
-        activity.Controls.Add(logPanel, 0, 1);
+        activity.Controls.Add(CreateReadinessPanel(), 0, 1);
+        activity.Controls.Add(logPanel, 0, 2);
         logTitle.Text = "Activity log";
         home.Controls.Add(activity, 1, 0);
         void UpdateSummary()
         {
             string[] captures = { recordVideoCheckbox.Checked ? "Video" : "", recordAudioCheckbox.Checked ? "Voice comms" : "",
                 saveReplayCheckbox.Checked ? "Replay" : "", saveRawDataCheckbox.Checked ? "Raw data" : "" };
-            recordingSummary.Text = allyTeamTextBox.Text.Trim() + " vs " + enemyTeamTextBox.Text.Trim() +
-                " · " + GameTypes.Normalize(sessionGameTypeCombo.Text) + "\n" + string.Join(" · ", captures.Where(t => t.Length > 0));
+            string teams = string.Join(" vs ", new[] { allyTeamTextBox.Text.Trim(), enemyTeamTextBox.Text.Trim() }.Where(t => t.Length > 0));
+            string capture = string.Join(" · ", captures.Where(t => t.Length > 0));
+            recordingSummary.Text = (teams.Length > 0 ? teams + "  ·  " : "") + GameTypes.Normalize(sessionGameTypeCombo.Text) +
+                "\n" + (capture.Length > 0 ? capture : "Game data only");
             historyToolTip.SetToolTip(recordingSummary, recordingSummary.Text);
         }
         foreach (TextBox box in new[] { allyTeamTextBox, enemyTeamTextBox }) box.TextChanged += (_, _) => UpdateSummary();
@@ -121,6 +124,68 @@ public partial class Form1
             box.CheckedChanged += (_, _) => UpdateSummary();
         sessionGameTypeCombo.TextChanged += (_, _) => UpdateSummary();
         UpdateSummary();
+    }
+
+    private void BuildSessionSetup()
+    {
+        // Keep frequently changed match settings together above the capture options.
+        settingsPanel.Margin = new Padding(0, 0, 12, 0);
+        settingsPanel.AutoScroll = true;
+        settingsPanel.Padding = new Padding(16, 10, 16, 12);
+        settingsLayout.SuspendLayout();
+        try
+        {
+            ResetWorkspaceTable(settingsLayout, 1, 13);
+            settingsLayout.AutoSize = true;
+            settingsLayout.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            settingsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            foreach (int height in new[] { 36, 26, 56, 62, 32, 60, 25, 34, 0, 27, 38, 34, 56 })
+                settingsLayout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, height));
+
+            teamsTitle.Text = "Match details";
+            captureTitle.Text = "Capture options";
+            timingTitle.Text = "Recording timing";
+            foreach (var heading in new[] { teamsTitle, captureTitle, timingTitle }) heading.ForeColor = AppTheme.Accent;
+            AddWorkspaceControl(settingsLayout, settingsTitle, 0, 0);
+            AddWorkspaceControl(settingsLayout, teamsTitle, 0, 1);
+            AddWorkspaceControl(settingsLayout, teamNamesLayout, 0, 2);
+            var match = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
+            match.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            match.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            match.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
+            match.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            match.Controls.Add(AnalysisLabel("Game type"), 0, 0);
+            match.Controls.Add(regionCaption, 1, 0);
+            sessionGameTypeCombo.Margin = regionBox.Margin = new Padding(0, 2, 6, 2);
+            sessionGameTypeCombo.TabIndex = 0;
+            regionBox.TabIndex = 1;
+            match.Controls.Add(sessionGameTypeCombo, 0, 1);
+            match.Controls.Add(regionBox, 1, 1);
+            settingsLayout.Controls.Add(match, 0, 3);
+            AddWorkspaceControl(settingsLayout, captureTitle, 0, 4);
+            AddWorkspaceControl(settingsLayout, captureLayout, 0, 5);
+            settingsLayout.Controls.Add(AnalysisLabel("Voice source"), 0, 6);
+            voiceSourceInput.Margin = new Padding(0, 2, 6, 0);
+            settingsLayout.Controls.Add(voiceSourceInput, 0, 7);
+            settingsLayout.Controls.Add(voiceSourceHint, 0, 8);
+            AddWorkspaceControl(settingsLayout, folderLabel, 0, 9);
+            var location = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            location.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
+            location.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            browseFolderButton.Text = "Browse…";
+            browseFolderButton.Margin = new Padding(4, 0, 6, 5);
+            folderTextBox.Margin = new Padding(0, 4, 4, 4);
+            location.Controls.Add(folderTextBox, 0, 0);
+            location.Controls.Add(browseFolderButton, 1, 0);
+            settingsLayout.Controls.Add(location, 0, 10);
+            AddWorkspaceControl(settingsLayout, timingTitle, 0, 11);
+            AddWorkspaceControl(settingsLayout, timingLayout, 0, 12);
+            int tab = 0;
+            foreach (var group in new Control[] { teamNamesLayout, match, captureLayout, voiceSourceInput, location, timingLayout })
+                group.TabIndex = tab++;
+        }
+        finally { settingsLayout.ResumeLayout(true); }
     }
 
     private void UpdateWorkspaceRecordingAction()
@@ -132,8 +197,8 @@ public partial class Form1
         stopRecordingButton.Text = savingSession ? "Saving games…" : stoppingSession ? "Disabling…" :
             startingSession ? "Cancel connection" : currentSessionData != null && !recordingSession ? "Retry save" : "Disable auto-recording";
         recordingAutomationHint!.Text = recordingSession
-            ? "Auto-recording is enabled. Games are captured automatically when they begin and saved when they end."
-            : "Automatically record games as they begin. Enable once for the session; capture starts when League enters a game.";
+            ? "Auto-recording is on. Each game saves when it ends."
+            : "Enable once per session. Recording starts when each game begins.";
         bool active = startingSession || recordingSession || stoppingSession || savingSession || currentSessionData != null;
         startRecordingButton.Visible = !active;
         stopRecordingButton.Visible = active;
@@ -174,12 +239,9 @@ public partial class Form1
 
         ResetWorkspaceTable(historyToolbarLayout, 4, 1);
         historyToolbarLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (float width in new[] { 116F, 116F, 80F })
+        foreach (float width in new[] { 186F, 130F, 98F })
             historyToolbarLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width));
         historyToolbarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        var viewLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = AppTheme.Text, Font = new Font(Font, FontStyle.Bold), Text = "Overview" };
-        historyToolbarLayout.Controls.Add(viewLabel, 0, 0);
         historyToolbarLayout.RowCount = 2;
         historyToolbarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
         var viewNavigation = SectionNavigation(gameWorkspace, (overview, "Overview"), (gameCommsPage, "Transcript"),
@@ -188,7 +250,6 @@ public partial class Form1
         viewNavigation.AccessibleName = "Game review sections";
         historyToolbarLayout.Controls.Add(viewNavigation, 0, 1);
         historyToolbarLayout.SetColumnSpan(viewNavigation, 4);
-        gameWorkspace.SelectedIndexChanged += (_, _) => viewLabel.Text = gameWorkspace.SelectedTab?.Text ?? "Game review";
         AddWorkspaceControl(historyToolbarLayout, transcribeButton, 1, 0);
         copyGameDataMenuItem = new ToolStripMenuItem("Copy game data") { Enabled = false,
             ToolTipText = "Copy both teams' statistics. Paste into Google Sheets with Ctrl+V." };
@@ -196,7 +257,8 @@ public partial class Form1
         recordingActionsMenu.Items.Insert(0, copyGameDataMenuItem);
         AddWorkspaceControl(historyToolbarLayout, openReplayButton, 2, 0);
         AddWorkspaceControl(historyToolbarLayout, moreActionsButton, 3, 0);
-        moreActionsButton.Text = "More";
+        moreActionsButton.Text = "More  ▾";
+        moreActionsButton.AccessibleName = "More game actions";
 
         InitializeTeamNameEditing();
         transcribeButton.Click += (_, _) => { if (gameWorkspace is not null) gameWorkspace.SelectedTab = gameCommsPage; };
@@ -313,8 +375,9 @@ public partial class Form1
     {
         if (copyGameDataMenuItem is null) return;
         var selected = GetSelectedRecording();
-        copyGameDataMenuItem.Enabled = selected != null && !copyingGameData && !deletingRecording &&
-            File.Exists(selected.Name + "_ParsedPostGameData.json");
+        bool hasStats = selected != null && !deletingRecording && File.Exists(selected.Name + "_ParsedPostGameData.json");
+        copyGameDataMenuItem.Enabled = hasStats && !copyingGameData;
+        if (exportReportMenuItem != null) exportReportMenuItem.Enabled = hasStats && !exportingReport;
     }
 
     private async Task CopySelectedGameDataAsync()
@@ -415,14 +478,18 @@ public partial class Form1
     private static TabPage WorkspacePage(string name) => new(name)
     { BackColor = AppTheme.Background, Padding = Padding.Empty, Margin = Padding.Empty };
 
-    private static DarkButton WorkspaceButton(string text, int width) => new()
-    { Text = text, AccessibleName = text, Size = new Size(width, 34), Margin = new Padding(0, 0, 8, 0) };
+    private static DarkButton WorkspaceButton(string text, int width, bool primary = false) => new()
+    {
+        Text = text, AccessibleName = text, Size = new Size(width, 34), Margin = new Padding(0, 0, 8, 0),
+        BackColor = primary ? AppTheme.Primary : AppTheme.Raised
+    };
 
     private static void StyleSectionButton(DarkButton button, bool selected)
     {
         button.NavigationSelected = selected;
+        button.FlatAppearance.BorderSize = 1;
         button.BackColor = selected ? AppTheme.Selection : AppTheme.Surface;
-        button.ForeColor = selected ? AppTheme.Text : AppTheme.Muted;
+        button.ForeColor = selected ? AppTheme.Accent : AppTheme.Text;
     }
 
     private static FlowLayoutPanel SectionNavigation(WorkspaceTabs tabs, params (TabPage Page, string Text)[] items)

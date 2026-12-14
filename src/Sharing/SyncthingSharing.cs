@@ -23,8 +23,9 @@ internal sealed record PendingShareDevice(string DeviceId, string Name)
 }
 internal sealed class SyncthingSharing : IAsyncDisposable
 {
-    internal static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "League Data Recorder", "Sharing");
+    internal static string Root => Path.Combine(PreferenceFiles.SettingsRoot, "Sharing");
     private readonly SemaphoreSlim gate = new(1, 1);
+    private Microsoft.Win32.SafeHandles.SafeFileHandle? engineJob;
     private Process? process;
     private HttpClient? api;
     internal string DeviceId { get; private set; } = "";
@@ -33,7 +34,7 @@ internal sealed class SyncthingSharing : IAsyncDisposable
     private void Save() => PreferenceFiles.Save("game-shares.json", Entries);
     internal string Folder(GameShareEntry e) => Path.Combine(Root, e.Outbound ? "Outbox" : "Inbox", e.Link.FolderId);
 
-    internal async Task StartAsync(CancellationToken ct)
+    internal async Task StartAsync(CancellationToken ct, Func<bool>? confirmRestart = null)
     {
         await gate.WaitAsync(ct);
         try
@@ -42,6 +43,8 @@ internal sealed class SyncthingSharing : IAsyncDisposable
             string exe = AssetPaths.Resolve("runtime/syncthing/syncthing.exe");
             if (!File.Exists(exe)) throw new FileNotFoundException("Install the Syncthing sharing engine from Downloads / notices.");
             string home = Path.Combine(Root, "Engine"); Directory.CreateDirectory(home);
+            engineJob?.Dispose(); engineJob = null;
+            await SharingLifetime.CheckExistingAsync(exe, home, confirmRestart, ct);
             string configPath = Path.Combine(home, "config.xml");
             if (!File.Exists(configPath))
             {
@@ -67,16 +70,35 @@ internal sealed class SyncthingSharing : IAsyncDisposable
                 (e.Outbound || e.ImportedTo is null)).Select(e => e.Link.FolderId).ToHashSet(StringComparer.Ordinal);
             config.Elements("folder").Where(f => !activeFolders.Contains((string?)f.Attribute("id") ?? "")).Remove();
             string temp = configPath + ".tmp"; xml.Save(temp); File.Move(temp, configPath, true);
-            process?.Dispose(); api?.Dispose();
-            process = NewProcess(exe, "serve", "--home=" + home, "--no-browser", "--no-restart", "--no-upgrade", "--log-file=" + Path.Combine(Root, "sharing-engine.log"));
-            process.StartInfo.RedirectStandardOutput = process.StartInfo.RedirectStandardError = false;
-            process.Start();
+            process?.Dispose(); process = null; api?.Dispose();
+            var engine = NewProcess(exe, "serve", "--home=" + home, "--no-browser", "--no-restart", "--no-upgrade", "--log-file=" + Path.Combine(Root, "sharing-engine.log"));
+            string? lastError = null;
+            engine.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.Data)) Volatile.Write(ref lastError, e.Data);
+            };
+            try { engine.Start(); }
+            catch { engine.Dispose(); throw; }
+            process = engine;
+            engineJob = SharingLifetime.Track(engine);
+            engine.BeginOutputReadLine();
+            engine.BeginErrorReadLine();
             api = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri("http://127.0.0.1:" + port), Timeout = TimeSpan.FromSeconds(15) };
             api.DefaultRequestHeaders.Add("X-API-Key", key);
             for (int i = 0; i < 80; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                if (process.HasExited) throw new IOException("Sharing engine exited. See " + Path.Combine(Root, "sharing-engine.log"));
+                if (engine.HasExited)
+                {
+                    await engine.WaitForExitAsync(ct);
+                    string path = Path.Combine(Root, "sharing-engine.log");
+                    if (Volatile.Read(ref lastError) is { } error)
+                    {
+                        try { File.AppendAllText(path, $"{DateTime.Now:s} {error}{Environment.NewLine}"); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    }
+                    throw new IOException($"Sharing engine exited with code {engine.ExitCode}. See {path}");
+                }
                 try
                 {
                     var status = await GetAsync("/rest/system/status", ct);
@@ -97,6 +119,7 @@ internal sealed class SyncthingSharing : IAsyncDisposable
         catch
         {
             if (process is { HasExited: false }) process.Kill(true);
+            engineJob?.Dispose(); engineJob = null;
             api?.Dispose(); api = null; throw;
         }
         finally { gate.Release(); }
@@ -133,14 +156,14 @@ internal sealed class SyncthingSharing : IAsyncDisposable
         folder["ignorePerms"] = true; folder["fsWatcherEnabled"] = true;
         await PostAsync("/rest/config/folders", folder, ct);
     }
-    internal async Task<GameShareEntry> CreateAsync(string source, IProgress<string>? progress, CancellationToken ct)
+    internal async Task<GameShareEntry> CreateAsync(string source, ShareContents contents, IProgress<string>? progress, CancellationToken ct)
     {
         await StartAsync(ct);
         string id = "ldr-" + Guid.NewGuid().ToString("N"); string path = Path.Combine(Root, "Outbox", id);
         try
         {
-            var package = await SharePackage.CreateAsync(source, path, progress, ct);
-            var entry = new GameShareEntry { Outbound = true, Link = new(1, DeviceId, id,
+            var package = await SharePackage.CreateAsync(source, path, contents, progress, ct);
+            var entry = new GameShareEntry { Outbound = true, Link = new(package.Version, DeviceId, id,
                 "Game " + Path.GetFileName(source).Split('_')[1], package.Hash, package.Bytes, DateTimeOffset.UtcNow.AddDays(7)), Status = "Awaiting recipient approval" };
             await ConfigureFolderAsync(entry, [], ct); Entries.Add(entry); Save(); return entry;
         }
@@ -217,16 +240,25 @@ internal sealed class SyncthingSharing : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
+        await gate.WaitAsync();
         try
         {
             if (Running)
             {
-                using var response = await api!.PostAsync("/rest/system/shutdown", null);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                using var response = await api!.PostAsync("/rest/system/shutdown", null, timeout.Token);
                 await process!.WaitForExitAsync(timeout.Token);
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidOperationException) { }
-        finally { if (process is { HasExited: false }) process.Kill(true); process?.Dispose(); api?.Dispose(); api = null; }
+        finally
+        {
+            try { if (process is { HasExited: false }) process.Kill(true); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            engineJob?.Dispose(); engineJob = null;
+            process?.Dispose(); process = null;
+            api?.Dispose(); api = null;
+            gate.Release();
+        }
     }
 }

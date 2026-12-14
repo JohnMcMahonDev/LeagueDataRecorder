@@ -2070,7 +2070,7 @@ namespace League_Data_Recorder
             nemoDeviceCombo.BackColor = Color.FromArgb(20, 24, 31);
             nemoDeviceCombo.ForeColor = Color.FromArgb(227, 232, 241);
             nemoDeviceCombo.AccessibleName = "NeMo device preference";
-            nemoDeviceCombo.Items.AddRange(new object[] { "Auto · prefer GPU", "CPU only" });
+            nemoDeviceCombo.Items.AddRange(new object[] { "Auto · prefer GPU", "CPU only", "CUDA · NVIDIA", "Vulkan · GPU" });
             nemoDeviceCombo.SelectedIndex = 0;
             //
             // nemo2Caption

@@ -21,21 +21,49 @@ internal sealed record DownloadProgress(string Message, long Completed = 0, long
 
 internal static class AssetDownloads
 {
-    private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly HttpClient Http = new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }) { Timeout = Timeout.InfiniteTimeSpan };
     internal static readonly DownloadAsset[] Catalog = Load();
+    private static readonly Dictionary<string, SemaphoreSlim> InstallLocks =
+        Catalog.ToDictionary(a => a.Id, _ => new SemaphoreSlim(1, 1));
     private static DownloadAsset[] Load()
     {
         using var stream = typeof(AssetDownloads).Assembly.GetManifestResourceStream("download-assets.json")!;
         return JsonSerializer.Deserialize<DownloadAsset[]>(stream) ?? throw new InvalidDataException("Missing asset catalog.");
     }
-    internal static bool MissingStartupAssets => Catalog.Where(a => a.Id != "syncthing").Any(a => !File.Exists(AssetPaths.Resolve(a.Path)));
-    internal static async Task EnsureAsync(IEnumerable<string> ids, IProgress<DownloadProgress>? progress, CancellationToken ct)
+    internal static string Describe(DownloadProgress p) => p.Total > 0 && p.Completed < p.Total
+        ? $"{p.Message} · {p.Completed * 100d / p.Total:0}%"
+        : p.Message;
+
+    internal static async Task RequireAsync(string[] ids, Action<string>? status, CancellationToken token)
     {
-        await Gate.WaitAsync(ct);
+        token.ThrowIfCancellationRequested();
+        foreach (string id in ids)
+            if (!InstallLocks.ContainsKey(id)) throw new InvalidDataException($"Missing component definition for {id}.");
+        var pending = Catalog.Where(a => ids.Contains(a.Id) && !File.Exists(AssetPaths.Resolve(a.Path))).ToArray();
+        if (pending.Length == 0) return;
+        status?.Invoke("Installing " + string.Join(", ", pending.Select(a => a.Name)) +
+            $" ({pending.Sum(a => a.Size) / 1048576d:N0} MB)…");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromHours(2));
         try
         {
-            foreach (var asset in Catalog.Where(a => ids.Contains(a.Id)))
+            var progress = new Progress<DownloadProgress>(p => status?.Invoke(Describe(p)));
+            await Task.Run(() => EnsureAsync(ids, progress, timeout.Token), timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { throw new IOException("Component download timed out. Retry to resume."); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
+        { throw new IOException("Could not install " + string.Join(", ", pending.Select(a => a.Name)) +
+            ". Check internet access and free space, then retry to resume. " + ex.Message, ex); }
+    }
+
+    internal static async Task EnsureAsync(IEnumerable<string> ids, IProgress<DownloadProgress>? progress, CancellationToken ct)
+    {
+        foreach (var asset in Catalog.Where(a => ids.Contains(a.Id)))
+        {
+            var gate = InstallLocks[asset.Id];
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
                 if (File.Exists(AssetPaths.Resolve(asset.Path))) { progress?.Report(new(asset.Name + " is installed.")); continue; }
                 Directory.CreateDirectory(AssetPaths.Root);
@@ -62,8 +90,8 @@ internal static class AssetDownloads
                 }
                 progress?.Report(new(asset.Name + " installed.", asset.Size, asset.Size));
             }
+            finally { gate.Release(); }
         }
-        finally { Gate.Release(); }
     }
 
     internal static void InstallArchive(string archive, string target, string anchorPath, CancellationToken ct)

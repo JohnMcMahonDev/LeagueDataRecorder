@@ -20,12 +20,14 @@ internal sealed class VideoReviewControl : UserControl
     private Task? initialization;
     private VideoReviewMedia? media;
     private IReadOnlyList<VideoCommsCue> cues = [];
+    private IReadOnlyList<ReviewBookmark> reviewBookmarks = [];
     private IReadOnlyList<VideoObjectiveCue> objectiveCalls = [];
     private VideoFightTimeline fightTimeline = new([], "");
     private VideoObjectiveEventsTimeline objectiveEvents = new([], "");
     private LaneTimeline lanes = new([], "");
     private ObjectivePreparationReport preparation = new([], "");
     private bool exportingClip;
+    internal bool ExportingClip => exportingClip;
     private VideoGoldTimeline gold = new([], "");
     private VideoCommsTone tone = new([], "Select Transcribe to add Comms Tone.");
     private string? gamePath;
@@ -131,6 +133,7 @@ internal sealed class VideoReviewControl : UserControl
         gamePath = null;
         media = null;
         cues = [];
+        reviewBookmarks = [];
         objectiveCalls = [];
         fightTimeline = new([], "");
         objectiveEvents = new([], "");
@@ -153,15 +156,16 @@ internal sealed class VideoReviewControl : UserControl
     }
 
     internal void SetComms(string path, IReadOnlyList<VideoCommsCue> value, string status, double audioTimelineShift = 0,
-        IReadOnlyList<VideoObjectiveCue>? calls = null, VideoCommsTone? commsTone = null)
+        IReadOnlyList<VideoObjectiveCue>? calls = null, VideoCommsTone? commsTone = null, IReadOnlyList<ReviewBookmark>? bookmarks = null)
     {
         if (!string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase) || IsDisposed) return;
         cues = value;
+        reviewBookmarks = bookmarks ?? [];
         objectiveCalls = calls ?? [];
         tone = commsTone ?? new([], status.Length > 0 ? status : "Select Transcribe to add Comms Tone.");
         transcriptTimelineShift = audioTimelineShift;
         captionStatus = status;
-        if (media is not null) Post(new { type = "captions", cues, objectiveCalls, captionStatus, tone,
+        if (media is not null) Post(new { type = "captions", cues, reviewBookmarks, objectiveCalls, captionStatus, tone,
             toneAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - tone.AudioTimelineShiftSeconds,
             captionAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - transcriptTimelineShift });
     }
@@ -409,7 +413,7 @@ internal sealed class VideoReviewControl : UserControl
             type = "load", title = Path.GetFileName(media.GamePath).Replace('_', ' '),
             video = media.VideoPath is null ? null : mediaPrefix + "video.mp4",
             audio = media.AudioPath is null ? null : mediaPrefix + "audio.wav",
-            media.AudioOffset, media.TimingNote, media.StorageKey, cues, objectiveCalls, captionStatus, fullScreen,
+            media.AudioOffset, media.TimingNote, media.StorageKey, cues, reviewBookmarks, objectiveCalls, captionStatus, fullScreen,
             fights = FightsForPlayer(), fightStatus = fightTimeline.Status,
             objectiveEvents = objectiveEvents.Events, objectiveEventStatus = objectiveEvents.Status,
             gold, lanes, preparation = PreparationForVideo(),
@@ -445,7 +449,24 @@ internal sealed class VideoReviewControl : UserControl
         if (owner is not null) progress.Show(owner); else progress.Show();
         try
         {
-            await GameClipExporter.ExportAsync(selected, dialog.FileName, start, end, cts.Token);
+            while (true)
+            {
+                try
+                {
+                    await AssetDownloads.RequireAsync(["ffmpeg"], message =>
+                    {
+                        if (!label.IsDisposed) label.Text = message;
+                    }, cts.Token);
+                    label.Text = "Exporting video with synchronized comms…";
+                    await GameClipExporter.ExportAsync(selected, dialog.FileName, start, end, cts.Token);
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    if (IsDisposed || cts.IsCancellationRequested || MessageBox.Show(this, ex.Message, "Clip export",
+                        MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                }
+            }
             Log?.Invoke("Clip exported: " + dialog.FileName);
             if (!IsDisposed) MessageBox.Show(this, "Clip saved to " + dialog.FileName, "Clip exported", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

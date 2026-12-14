@@ -12,7 +12,7 @@ public partial class Form1
     private void InitializeAnalysisChampionIcons()
     {
         // Reuse the recorder's existing versioned Data Dragon cache, including
-        // when offline. Startup's existing refresh can supply a newer catalog.
+        // when offline. The first review refresh can supply a newer catalog.
         string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "League Data Recorder", "DataDragon");
         try
@@ -48,10 +48,11 @@ public partial class Form1
             }
         }
         if (analysisChampionsGrid?.DataSource != null) RenderAnalysisChampions();
+        if (scoutingGrid != null && tabControl1.SelectedTab == draftTab) PopulateDraft();
         videoPortraits.Clear();
         videoReview?.RefreshFightPortraits();
-        if (commsRoleContext is { } view)
-            _ = UpdateVideoCommsAsync(view.GamePath, view.Transcript, view.Labels, commsRequestId);
+        if (!movingRecording && commsRoleContext is { } view)
+            TrackGameRead(UpdateVideoCommsAsync(view.GamePath, view.Transcript, view.Labels, commsRequestId));
     }
 
     private static string ChampionIconKey(string name) => new(name.Where(char.IsLetterOrDigit).ToArray());

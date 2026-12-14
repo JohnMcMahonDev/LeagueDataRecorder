@@ -10,13 +10,17 @@ internal static class PlayerStatTrends
         new("cs", "CS/min", p => Rate(p.Cs, p.Game.Minutes)),
         new("damage", "Damage/min", p => Rate(p.Damage, p.Game.Minutes)),
         new("kp", "Kill participation", p => p.KillParticipation, true),
-        new("kda", "KDA", p => Rate(p.Kills + p.Assists, p.Deaths)),
+        new("kda", "KDA", p => GameAnalysis.PerDeath(p.Kills + p.Assists, p.Deaths)),
         new("kills", "Kills", p => p.Kills),
         new("deaths", "Deaths", p => p.Deaths),
         new("assists", "Assists", p => p.Assists),
         new("gold", "Gold/min", p => Rate(p.Gold, p.Game.Minutes)),
         new("vision", "Vision/min", p => Rate(p.Vision, p.Game.Minutes)),
         new("taken", "Damage taken/min", p => Rate(p.DamageTaken, p.Game.Minutes)),
+        new("dmgGold", "Damage / gold", p => p.DamagePerGold),
+        new("gankDeaths", "Gank deaths", p => p.GankDeaths),
+        new("picks", "Picked off", p => p.Picks),
+        new("soloDeaths", "Solo deaths", p => p.SoloDeaths),
     ];
 
     internal static IReadOnlyList<StatTrendPoint> Build(IEnumerable<AnalysisPlayerGame> source, StatTrendMetric metric, int window, int? lastGames = null)

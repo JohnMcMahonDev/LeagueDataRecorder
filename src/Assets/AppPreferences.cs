@@ -4,8 +4,27 @@ namespace League_Data_Recorder;
 
 internal static class PreferenceFiles
 {
-    internal static string PathFor(string filename) => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "League Data Recorder", filename);
+    internal static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "League Data Recorder");
+    internal static readonly string SettingsRoot = ProfileRoot(Root, Path.Combine(AppContext.BaseDirectory, "recorder.profile"));
+
+    internal static string ProfileRoot(string root, string marker)
+    {
+        if (!File.Exists(marker)) return root;
+        string id = File.ReadAllText(marker).Trim();
+        if (id == "shared") return root;
+        return Guid.TryParseExact(id, "N", out var key)
+            ? Path.Combine(root, "Profiles", key.ToString("N"))
+            : Path.Combine(root, "Profiles", "default");
+    }
+
+    // Keep recordings and their deletion protection independent of UI presets.
+    internal static string PathFor(string filename) => Path.Combine(filename switch
+    {
+        "app-settings.json" or "transcription-settings.json" or "transcription-device.json" or
+        "storage.json" or "opgg-region.json" or "player-settings.json" or "game-shares.json" => SettingsRoot,
+        _ => Root
+    }, filename);
     internal static T Load<T>(string filename) where T : new() => File.Exists(PathFor(filename))
         ? JsonSerializer.Deserialize<T>(File.ReadAllText(PathFor(filename))) ?? new T() : new T();
     internal static void Save<T>(string filename, T value)
@@ -27,11 +46,12 @@ internal sealed class AppPreferences
     public string RecordingsFolder { get; set; } = "";
     public string AllyTeam { get; set; } = "Allies";
     public string EnemyTeam { get; set; } = "Enemies";
-    public string GameType { get; set; } = "Scrim";
+    public string GameType { get; set; } = GameTypes.Unspecified;
     public bool RecordVideo { get; set; } = true;
     public bool UseHardwareVideoEncoding { get; set; } = true;
     public VideoRenderingSettings Rendering { get; set; } = new();
     public bool RecordAudio { get; set; } = true;
+    public string VoiceSource { get; set; } = "discord";
     public bool SaveReplay { get; set; } = true;
     public bool SaveRawData { get; set; } = true;
     public decimal PollingIntervalMs { get; set; } = 1000;
@@ -47,20 +67,22 @@ internal sealed class VideoPlayerPreferences
     public int PreviewCommsVersion { get; set; }
     public int TimelineFeaturesVersion { get; set; }
     public bool TimelinesVisible { get; set; }
-    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"];
+    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook", "review"];
     internal void Validate()
     {
         if (TimelineFeaturesVersion < 1)
             Timelines = (Timelines ?? []).Concat(new[] { "preparation", "lanes" }).Distinct().ToArray();
-        TimelineFeaturesVersion = 1;
+        if (TimelineFeaturesVersion < 2)
+            Timelines = (Timelines ?? []).Append("review").Distinct().ToArray();
+        TimelineFeaturesVersion = 2;
         // Migrate caption defaults once; preserve subsequent user choices.
         if (PreviewCommsVersion < 1) Captions = true;
         PreviewCommsVersion = 1;
         if (!new[] { .5, .75, 1, 1.25, 1.5, 2 }.Contains(Rate)) Rate = 1;
         Volume = double.IsFinite(Volume) ? Math.Clamp(Volume, 0, 1) : .8;
-        Timelines = (Timelines ?? ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook"])
+        Timelines = (Timelines ?? ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook", "review"])
             .Select(t => t == "valence" ? "outlook" : t)
-            .Where(t => new[] { "fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook" }.Contains(t)).Distinct().ToArray();
+            .Where(t => new[] { "fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook", "review" }.Contains(t)).Distinct().ToArray();
     }
 }
 

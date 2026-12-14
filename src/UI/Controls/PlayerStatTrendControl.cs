@@ -56,7 +56,7 @@ internal sealed class PlayerStatTrendControl : UserControl
         plot.SetSeries(points, selected);
         int available = points.Count(p => p.Value.HasValue);
         coverage.Text = $"{available}/{points.Count} games measured · dots = game values · line = trailing {window}-game average" +
-            (selected.Key == "kda" ? " · Deathless games have no finite KDA." : "");
+            (selected.Key == "kda" ? " · Deathless games use kills + assists." : "");
     }
 
     private sealed class TrendPlot : Control

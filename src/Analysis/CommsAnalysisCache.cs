@@ -17,7 +17,7 @@ internal static class CommsAnalysisCache
         var paths = new List<string> { gamePath + "_ParsedPostGameData.json", gamePath + "_ParsedGameData.json",
             gamePath + "_PostGameData.json", gamePath + "_DraftData.json",
             gamePath + "_game_context.json", gamePath + "_Audio_game_context.json",
-            gamePath + "_MediaTiming.json", VideoReviewTiming.PathFor(gamePath), gamePath + "_Audio.wav",
+            gamePath + "_Audio.rttm", gamePath + "_MediaTiming.json", VideoReviewTiming.PathFor(gamePath), gamePath + "_Audio.wav",
             MatchTimelineStore.DetailsPath(gamePath), MatchTimelineStore.TimelinePath(gamePath),
             AssetPaths.Resolve("league_aliases.json") };
         foreach (string path in new[] { transcriptPath, gamePath + "_transcript.json", gamePath + "_Audio_transcript.json" })
@@ -25,6 +25,7 @@ internal static class CommsAnalysisCache
             string stem = Path.GetFileNameWithoutExtension(path);
             if (stem.EndsWith("_transcript", StringComparison.OrdinalIgnoreCase)) stem = stem[..^11];
             paths.Add(path);
+            paths.Add(Path.ChangeExtension(path, ".rttm"));
             paths.Add(Path.Combine(Path.GetDirectoryName(path)!, stem + "_speaker_roles.json"));
             paths.Add(CommsEmotion.ReportPath(path));
         }
@@ -50,7 +51,7 @@ internal static class CommsAnalysisCache
             {
                 token.ThrowIfCancellationRequested();
                 string stamp = Stamp(gamePath, transcriptPath, calls, outlook);
-                if (!force)
+                if (!force && File.Exists(gamePath + "_CommsAnalysis.json"))
                 {
                     try
                     {
@@ -68,6 +69,9 @@ internal static class CommsAnalysisCache
                 var roles = await TranscribeAudio.ReadSpeakerRoleLabelsAsync(transcript.JsonPath,
                     cancellationToken: token).ConfigureAwait(false);
                 var catalog = await LeagueAliasCatalog.LoadAsync(cancellationToken: token).ConfigureAwait(false);
+                // Loading the transcript may have created speaker labels. Avoid an expensive
+                // analysis pass when any inputs have already changed during that step.
+                if (stamp != Stamp(gamePath, transcriptPath, calls, outlook)) continue;
                 var report = CommsAnalysis.Analyze(gamePath, transcript, roles, catalog, token,
                     detectCalls: calls, includeOutlook: outlook);
                 token.ThrowIfCancellationRequested();

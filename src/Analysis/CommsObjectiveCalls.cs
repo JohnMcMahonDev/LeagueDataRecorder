@@ -11,7 +11,7 @@ internal static partial class CommsAnalysis
 
     // Keep the grammar explicit: a nearby objective noun alone is not a call.
     internal const string ObjectiveActionPattern = @"\b(?:(?:go\s+)?(?:tower\s+)?div(?:e|ing)|fight(?:ing(?:ing)?)?|contest(?:ing)?|tak(?:e|ing)|start(?:ing)?|do(?:ing)?|hit(?:ting)?|burn(?:ing)?|rush(?:ing)?|secur(?:e|ing)|finish(?:ing)?|steal(?:ing)?|get(?:ting)?|giv(?:e|ing)(?:\s+up)?|conced(?:e|ing)|leav(?:e|ing)|drop(?:ping)?|deploy(?:ing)?|defend(?:ing)?|hold(?:ing)?|sav(?:e|ing)|protect(?:ing)?|push(?:ing)?|sieg(?:e|ing)|set(?:ting)?\s+up|setup|prep(?:ping)?|prepar(?:e|ing)|group(?:ing)?|rotat(?:e|ing)|go(?:ing)?|com(?:e|ing)|walk(?:ing)?|run(?:ning)?|head(?:ing)?|play(?:ing)?(?=\s+for\b)|look(?:ing)?(?:\s+at)?|solo(?:ing)?|reset(?:ting)?|end(?:ing)?)\b|\bcan(?=\s+(?:" + ObjectiveBuildingPattern + @"))";
-    internal const string ObjectiveEpicPattern = @"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|baron(?:\s+nashor)?|nashor|nash|rift(?:\s+herald)?|herald|void\s*grubs|grubs|atakhan)\b";
+    internal const string ObjectiveEpicPattern = @"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|baron(?:\s+nashor)?|nashor|nash|rift(?:\s+herald)?|herald|void\s*grubs|grubs)\b";
     internal const string ObjectiveNegationPattern = @"\b(?:don\s*'?\s*t|do\s+(?:not|n\s*'?\s*t)|not(?!\s+only\b)|never|can\s*'?\s*t|cannot|can\s+not|won\s*'?\s*t|will\s+not|shouldn\s*'?\s*t|should\s+not|aren\s*'?\s*t)\b";
     private const string ObjectiveLanePattern = @"(?:top|mid|middle|bot|bottom)";
     private const string ObjectiveTierPattern = @"(?:t\s*(?:[123]|one|two|three)|tier\s*(?:[123]|one|two|three)|outer|inner|first|second|third)";
@@ -359,7 +359,7 @@ internal static partial class CommsAnalysis
             string value = m.Value.ToLowerInvariant();
             string label = value.StartsWith("elder", StringComparison.Ordinal) ? "elder" :
                 Regex.IsMatch(value, @"^(?:dragon|drake)$") ? "dragon" : Regex.IsMatch(value, @"^(?:baron|nash)") ? "baron" :
-                value.Contains("herald", StringComparison.Ordinal) || value == "rift" ? "herald" : value.Contains("grub", StringComparison.Ordinal) ? "grubs" : "atakhan";
+                value.Contains("herald", StringComparison.Ordinal) || value == "rift" ? "herald" : "grubs";
             var lane = label == "herald" ? Regex.Match(text[(m.Index + m.Length)..], @"^\s+(?:(?:in|at|to)\s+)?(?<lane>top|mid|middle|bot|bottom)\b", Rx) : Match.Empty;
             string route = lane.Success ? ObjectiveLane(lane.Groups["lane"].Value) : "";
             result.Add(new("epic:" + label + (route.Length > 0 ? ":" + route : ""), label + (route.Length > 0 ? " " + route : ""), "epic", m.Index, m.Length + lane.Length));

@@ -12,6 +12,17 @@ public partial class Form1
     private bool openingSharing;
     private string? startupShareLink;
 
+    private readonly SharingRetry sharingRetry = new();
+
+    private void SharingProblem(Exception ex)
+    {
+        if (IsDisposed || shuttingDownServices) return;
+        if (sharingRetry.Fail(gameSharing?.Running == true, DateTimeOffset.UtcNow))
+            AppendToLog((sharingRetry.Paused ? "Sharing paused. Open Games → Sharing to retry. " :
+                "Sharing unavailable. Retrying shortly. ") + ex.Message);
+        if (sharingRetry.Paused && gameSharingButton != null) gameSharingButton.Text = "Retry share";
+    }
+
     private void InitializeGameSharing()
     {
         var shareButton = WorkspaceButton("Sharing", 96);
@@ -24,13 +35,18 @@ public partial class Form1
         AddWorkspaceControl(gamesHeading, historyListTitle, 0, 0);
         gamesHeading.Controls.Add(shareButton, 1, 0);
         historyListLayout.Controls.Add(gamesHeading, 0, 0);
+        InitializeArchive(gamesHeading);
         historyToolTip.SetToolTip(shareButton, "Send a game, receive a share link, or manage transfers.");
         shareButton.Click += async (_, _) => await OpenSharingAsync();
+        historyScrollView.SelectedIndexChanged += (_, _) => gameSharingDialog?.RefreshSelection();
         var shareMenu = new ToolStripMenuItem("Share game link…");
         shareMenu.Click += async (_, _) => await OpenSharingAsync(); recordingActionsMenu.Items.Insert(0, shareMenu);
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, Padding = new(8, 4, 8, 4) };
         var downloads = WorkspaceButton("Downloads", 110);
         downloads.Click += async (_, _) => await DownloadComponentsAsync(); bar.Controls.Add(downloads);
+        var storage = WorkspaceButton("Storage", 94);
+        storage.Click += (_, _) => ConfigureVideoCleanup();
+        bar.Controls.Add(storage);
         var notices = WorkspaceButton("Licenses and credits", 160);
         notices.Click += (_, _) => DownloadAssetsDialog.OpenNotices(); bar.Controls.Add(notices);
         historyToolTip.SetToolTip(notices, "Component licenses, model usage terms, and Riot Games attribution.");
@@ -42,51 +58,59 @@ public partial class Form1
         Shown += async (_, _) =>
         {
             try { ShareLinkActivation.Register(); } catch (Exception ex) { AppendToLog("Paste share links into Sharing: " + ex.Message); }
-            if (AssetDownloads.MissingStartupAssets) await DownloadComponentsAsync();
             try
             {
                 gameSharing ??= new SyncthingSharing();
-                if (gameSharing.Entries.Any(e => !e.Stopped && e.ImportedTo is null)) await EnsureSharingAsync();
                 if (startupShareLink is { } link) { startupShareLink = null; await OpenSharingAsync(link); }
+                else if (SharingRetry.HasWork(gameSharing.Entries, DateTimeOffset.UtcNow)) await EnsureSharingAsync();
             }
-            catch (Exception ex) { AppendToLog("Sharing startup: " + ex.Message); }
+            catch (Exception ex) { SharingProblem(ex); }
             sharePollTimer = new System.Windows.Forms.Timer(components) { Interval = 10000 };
             sharePollTimer.Tick += async (_, _) => await PollSharesAsync(); sharePollTimer.Start();
         };
     }
     private async Task DownloadComponentsAsync()
     {
-        using var dialog = new DownloadAssetsDialog(AssetDownloads.Catalog.Where(a => a.Id != "syncthing").Select(a => a.Id).ToArray());
+        using var dialog = new DownloadAssetsDialog(AssetDownloads.Catalog.Where(a => a.Id != "syncthing"
+            && (a.Id is not (NemoRuntime.Cuda or NemoRuntime.Vulkan) || a.Id == SelectedNemoRuntime)).Select(a => a.Id).ToArray());
         dialog.ShowDialog(this);
         await RefreshAccelerationStatusAsync();
     }
-    private async Task EnsureSharingAsync()
+    private async Task EnsureSharingAsync(bool interactive = false)
     {
-        if (!File.Exists(AssetPaths.Resolve("runtime/syncthing/syncthing.exe")))
+        await AssetDownloads.RequireAsync(["syncthing"], message =>
         {
-            using var dialog = new DownloadAssetsDialog(["syncthing"]); dialog.ShowDialog(this);
-            if (!dialog.Succeeded) throw new InvalidOperationException("Syncthing was not installed. Retry from Sharing.");
-        }
-        gameSharing ??= new SyncthingSharing(); await gameSharing.StartAsync(backgroundServices.Token);
+            if (IsDisposed || Disposing) return;
+            ShowGameCopyStatus(message, AppTheme.Muted);
+            if (!message.Contains('%')) AppendToLog(message);
+        }, backgroundServices.Token);
+        gameSharing ??= new SyncthingSharing();
+        bool Confirm() => MessageBox.Show(this,
+            "A previous recorder sharing engine is using this profile. Restart it now? Active transfers will be interrupted and can resume. Other Syncthing profiles will be left alone.",
+            "Sharing already running", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        await gameSharing.StartAsync(backgroundServices.Token, interactive ? Confirm : null);
     }
     private string? ShareableSelection() => !recordingSession && !startingSession && !stoppingSession && !savingSession &&
         transcribingGamePath is null && !deletingRecording && !editingSpeakerRoles ? GetSelectedRecording()?.Tag as string : null;
     private async Task OpenSharingAsync(string? link = null)
     {
-        if (shuttingDownServices || openingSharing) return;
+        if (movingRecording || shuttingDownServices || openingSharing) return;
         openingSharing = true;
         try
         {
-            await EnsureSharingAsync();
+            await EnsureSharingAsync(interactive: true);
+            sharingRetry.Reset();
+            if (gameSharingButton != null) gameSharingButton.Text = "Sharing";
             if (gameSharingDialog is null || gameSharingDialog.IsDisposed)
                 gameSharingDialog = new GameSharingDialog(gameSharing!, ShareableSelection, SharingRecordingsRoot, ChooseShareDestination,
-                    () => RefreshRecordingsListAsync(SharingRecordingsRoot()), backgroundServices.Token);
+                    () => RefreshRecordingsListAsync(SharingRecordingsRoot()), backgroundServices.Token, sharingRetry, SharingProblem);
             if (!gameSharingDialog.Visible) gameSharingDialog.Show(this);
             gameSharingDialog.BringToFront();
             if (link is not null) await gameSharingDialog.ReceiveLinkAsync(link);
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Game sharing"); }
+        catch (OperationCanceledException) when (shuttingDownServices) { }
+        catch (Exception ex) { SharingProblem(ex); if (!IsDisposed) MessageBox.Show(this, ex.Message, "Game sharing"); }
         finally { openingSharing = false; }
     }
     internal void ReceiveShareLink(string link)
@@ -104,14 +128,14 @@ public partial class Form1
     }
     private async Task PollSharesAsync()
     {
-        if (pollingShares || shuttingDownServices || gameSharing is null || gameSharingDialog is { IsDisposed: false } || recordingSession || savingSession) return;
+        if (movingRecording || !sharingRetry.Ready(DateTimeOffset.UtcNow) || openingSharing || pollingShares || shuttingDownServices || gameSharing is null || gameSharingDialog is { IsDisposed: false } || recordingSession || savingSession) return;
         pollingShares = true;
         try
         {
             if (!gameSharing.Running)
             {
-                if (!gameSharing.Entries.Any(e => !e.Stopped && e.ImportedTo is null)) return;
-                await gameSharing.StartAsync(backgroundServices.Token);
+                if (!SharingRetry.HasWork(gameSharing.Entries, DateTimeOffset.UtcNow)) return;
+                await EnsureSharingAsync();
             }
             int pending = (await gameSharing.PendingAsync(backgroundServices.Token)).Length;
             if (gameSharingButton is not null)
@@ -120,10 +144,11 @@ public partial class Form1
                 gameSharingButton.AccessibleName = pending > 0 ? $"Game sharing, {pending} devices awaiting approval" : "Game sharing";
             }
             int imported = await gameSharing.PollAsync(SharingRecordingsRoot(), backgroundServices.Token);
+            sharingRetry.Reset();
             if (imported > 0 && !IsDisposed) { AppendToLog($"Imported {imported} shared game(s)."); await RefreshRecordingsListAsync(SharingRecordingsRoot()); }
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { if (!IsDisposed) AppendToLog("Sharing: " + ex.Message); }
+        catch (OperationCanceledException) when (shuttingDownServices) { }
+        catch (Exception ex) { SharingProblem(ex); }
         finally { pollingShares = false; }
     }
     private async Task StopBackgroundServicesAsync()

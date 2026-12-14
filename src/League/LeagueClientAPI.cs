@@ -330,6 +330,15 @@ public class LeagueClientApi
         }
     }
 
+    internal async Task<string?> GetPlatformAsync(CancellationToken token)
+    {
+        using var request = CreateRequest(HttpMethod.Get, "/riotclient/region-locale");
+        using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return null;
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+        return doc.RootElement.TryGetProperty("region", out var region) ? region.GetString() : null;
+    }
+
     public async Task<string?> GetGameflowPhaseAsync()
     {
         try

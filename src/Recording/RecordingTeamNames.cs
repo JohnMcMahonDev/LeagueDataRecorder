@@ -15,7 +15,7 @@ internal sealed class RecordingTeamNames
         return File.Exists(path) ? JsonSerializer.Deserialize<RecordingTeamNames>(File.ReadAllText(path)) ??
             throw new InvalidDataException("Team name overrides are empty.") : null;
     }
-    internal static RecordingTeamNames ReadDisplay(string gamePath, string rootFolder)
+    internal static RecordingTeamNames ReadDisplay(string gamePath, string rootFolder, string? originalFolder = null)
     {
         var saved = ReadOverride(gamePath);
         using var post = File.Exists(gamePath + "_ParsedPostGameData.json")
@@ -34,7 +34,7 @@ internal sealed class RecordingTeamNames
                 else if (ally == false) result.Enemy = name;
             }
         var folder = new DirectoryInfo(Path.GetDirectoryName(gamePath)!);
-        string[] parts = folder.Name.Split('_', 3);
+        string[] parts = (originalFolder ?? folder.Name).Split('_', 3);
         string sessionRoot = Path.Combine(rootFolder, "Sessions");
         if (!Directory.Exists(sessionRoot) && string.Equals(Path.GetFileName(rootFolder.TrimEnd(Path.DirectorySeparatorChar)), "Recordings", StringComparison.OrdinalIgnoreCase))
             sessionRoot = Path.Combine(Path.GetDirectoryName(rootFolder)!, "Sessions");

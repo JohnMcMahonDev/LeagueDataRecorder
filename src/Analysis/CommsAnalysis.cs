@@ -7,7 +7,7 @@ namespace League_Data_Recorder;
 
 internal sealed class CommsAnalysisReport
 {
-    public const int CurrentVersion = 22;
+    public const int CurrentVersion = 24;
     public string InputStamp { get; set; } = "";
     public bool CallDetectionEnabled { get; set; } = true;
     public bool OutlookEnabled { get; set; } = true;
