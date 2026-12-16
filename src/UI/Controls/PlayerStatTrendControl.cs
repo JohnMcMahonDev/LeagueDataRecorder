@@ -21,14 +21,22 @@ internal sealed class PlayerStatTrendControl : UserControl
         BackColor = AppTheme.Surface;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(6) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, AutoScroll = true };
         metric.Items.AddRange(PlayerStatTrends.Metrics.Select(m => m.Label).Cast<object>().ToArray());
         smoothing.Items.AddRange(["Per game", "5-game average", "10-game average", "25-game average", "100-game average"]);
         range.Items.AddRange(["Last 5 games", "Last 10 games", "Last 25 games", "Last 100 games", "All games"]);
-        filters.Controls.AddRange([metric, range, smoothing]);
+        void Field(string title, ComboBox input)
+        {
+            filters.Controls.Add(new Label { AutoSize = true, Text = title, ForeColor = AppTheme.Muted, Margin = new Padding(6,8,2,0) });
+            input.Margin = new Padding(4,2,8,0);
+            filters.Controls.Add(input);
+        }
+        Field("Metric",metric);
+        Field("Games",range);
+        Field("Trend",smoothing);
         layout.Controls.Add(filters, 0, 0);
         layout.Controls.Add(plot, 0, 1);
         layout.Controls.Add(coverage, 0, 2);
@@ -55,7 +63,8 @@ internal sealed class PlayerStatTrendControl : UserControl
         var points = PlayerStatTrends.Build(players, selected, window, lastGames);
         plot.SetSeries(points, selected);
         int available = points.Count(p => p.Value.HasValue);
-        coverage.Text = $"{available}/{points.Count} games measured · dots = game values · line = trailing {window}-game average" +
+        coverage.Text = $"{available}/{points.Count} games measured    ·    " +
+            (window == 1 ? "Per-game results" : $"Dots show each game. The line shows the {window}-game rolling average.") +
             (selected.Key == "kda" ? " · Deathless games use kills + assists." : "");
     }
 
@@ -104,7 +113,7 @@ internal sealed class PlayerStatTrendControl : UserControl
             if (metric.Percent) { min = 0; max = 1; }
             float Y(double value) => area.Bottom - (float)((value - min) / (max - min)) * area.Height;
             using var grid = new Pen(AppTheme.Border);
-            using var raw = new SolidBrush(Color.FromArgb(170, AppTheme.Muted));
+            using var raw = new SolidBrush(Color.FromArgb(205, AppTheme.Highlight));
             using var line = new Pen(AppTheme.Accent, 2 * scale);
             using var highlight = new SolidBrush(AppTheme.Accent);
             for (int i = 0; i <= 4; i++)

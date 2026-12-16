@@ -19,15 +19,19 @@ internal sealed record GamePatch(int Major, int Minor)
         return new(major >= 25 ? major - 10 : major, minor);
     }
 
-    internal static GamePatch? Read(string path)
+    internal static GamePatch? Read(string path) => ReadFiles([path + "_ParsedPostGameData.json", MatchTimelineStore.DetailsPath(path),
+        path + "_ParsedGameData.json", path + "_PostGameData.json"]);
+    internal static GamePatch? ReadRaw(string path) => ReadFiles([path + "_PostGameData.json"]);
+
+    private static GamePatch? ReadFiles(string[] files)
     {
-        foreach (string file in new[] { path + "_ParsedPostGameData.json", MatchTimelineStore.DetailsPath(path),
-            path + "_ParsedGameData.json", path + "_PostGameData.json" })
+        foreach (string file in files)
         {
             try
             {
                 if (!File.Exists(file)) continue;
-                using var json = JsonDocument.Parse(File.ReadAllText(file));
+                using var stream = File.OpenRead(file);
+                using var json = JsonDocument.Parse(stream);
                 if (FromJson(json.RootElement) is { } patch) return patch;
                 if (MatchGoldHistory.Get(json.RootElement, "postGameData") is { ValueKind: JsonValueKind.String } nested)
                 {
@@ -45,6 +49,25 @@ internal sealed record GamePatch(int Major, int Minor)
         foreach (var source in new[] { root, MatchGoldHistory.Get(root, "gameInfo"), MatchGoldHistory.Unwrap(root) })
             foreach (string name in new[] { "gameVersion", "version" })
                 if (Parse(MatchGoldHistory.Get(source, name).ToString()) is { } patch) return patch;
+        return null;
+    }
+}
+
+internal static class ReplayAvailability
+{
+    internal static string? UnavailableReason(string path, GamePatch? recorded, GamePatch? current)
+    {
+        if (recorded?.IsBefore(current) == true)
+            return $"Replay expired: Patch {recorded.Label}. Recorded video is still available.";
+        string? folder = Path.GetDirectoryName(path);
+        string id = Path.GetFileName(path).Replace("Game_", "", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            if (folder is null || !Directory.Exists(folder) || !Directory.EnumerateFiles(folder, "*-" + id + ".rofl").Any())
+                return "No saved replay for this game.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { return "Saved replay is unavailable."; }
         return null;
     }
 }

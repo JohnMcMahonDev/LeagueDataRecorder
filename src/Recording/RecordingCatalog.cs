@@ -10,6 +10,7 @@ internal sealed record RecordingSummary(string GamePath, string Folder, DateTime
     // Read on a worker. Missing optional files must not hide a restorable game.
     internal static RecordingSummary Read(string path, string folder, string root, List<string> warnings)
     {
+        GamePatch? patch = null;
         var draft = path + "_DraftData.json";
         DateTimeOffset date = File.Exists(draft) ? File.GetLastWriteTimeUtc(draft) :
             Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(path)!);
@@ -43,11 +44,15 @@ internal sealed record RecordingSummary(string GamePath, string Folder, DateTime
         });
         TryRead(() =>
         {
-            var names = RecordingTeamNames.ReadDisplay(path, root, Path.GetFileName(folder));
+            string file = path + "_ParsedPostGameData.json";
+            using var stream = File.Exists(file) ? File.OpenRead(file) : null;
+            using var post = stream == null ? JsonDocument.Parse("{}") : JsonDocument.Parse(stream);
+            patch = GamePatch.FromJson(post.RootElement);
+            var names = RecordingTeamNames.ReadDisplay(path, root, Path.GetFileName(folder), post.RootElement);
             type = names.GameType;
             match = string.Join(" vs ", new[] { names.Ally, names.Enemy }.Where(n => n.Length > 0));
         });
-        return new(path, folder, date, duration, match, type, GamePatch.Read(path));
+        return new(path, folder, date, duration, match, type, patch ?? GamePatch.Read(path));
     }
 }
 
@@ -71,7 +76,8 @@ internal static class RecordingCatalog
             {
                 if (!analysis && pattern == "*" && file.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
                     !ListInputs.Any(s => file.Name.EndsWith(s, StringComparison.OrdinalIgnoreCase))) continue;
-                if (file.Name.EndsWith("_CommsAnalysis.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (file.Name.EndsWith("_CommsAnalysis.json", StringComparison.OrdinalIgnoreCase) ||
+                    file.Name.EndsWith("_CommsOutlook.json", StringComparison.OrdinalIgnoreCase)) continue;
                 hash.Add(file.Name);
                 hash.Add(file.Length);
                 hash.Add(file.LastWriteTimeUtc.Ticks);
@@ -97,7 +103,7 @@ internal static class RecordingCatalog
         {
             token.ThrowIfCancellationRequested();
             var parts = Path.GetFileName(folder).Split('_', 3);
-            if (parts.Length != 3 || !long.TryParse(parts[1], out long id) || id <= 0) continue;
+            if (parts.Length != 3 || !long.TryParse(parts[1], out long id) || id == 0) continue;
             var path = Path.Combine(folder, $"Game_{id}");
             try
             {

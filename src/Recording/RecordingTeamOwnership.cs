@@ -6,6 +6,9 @@ internal static class RecordingTeamOwnership
 {
     internal static int? FromPost(JsonElement post)
     {
+        int selected = Id(MatchGoldHistory.Get(MatchGoldHistory.Get(post, "gameInfo"), "recordingTeamId"));
+        if (selected == 0) selected = Id(MatchGoldHistory.Get(post, "recordingTeamId"));
+        if (selected is 100 or 200) return selected;
         var teams = Items(MatchGoldHistory.Get(post, "teams")).ToArray();
         var candidates = PostCandidates(post).Distinct().ToArray();
         if (candidates.Length != 1) return null;

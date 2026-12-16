@@ -16,7 +16,7 @@ internal static class RecordingArchive
         foreach (var bundle in root.EnumerateDirectories("Game_*"))
         {
             string[] parts = bundle.Name.Split('_', 3);
-            if (parts.Length != 3 || !long.TryParse(parts[1], out long id) || id <= 0 || parts[2].Length == 0) continue;
+            if (parts.Length != 3 || !long.TryParse(parts[1], out long id) || id == 0 || parts[2].Length == 0) continue;
             var source = new DirectoryInfo(Path.Combine(bundle.FullName, "Recording"));
             RecordingHistoryFiles.RejectLink(bundle);
             RecordingHistoryFiles.RejectLink(source);

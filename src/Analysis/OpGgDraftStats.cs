@@ -24,7 +24,11 @@ internal sealed record PublicPlayer(string Account, string Rank, DraftWinRate? S
     internal PublicRole[] Roles { get; init; } = [];
     internal bool HasSeasonRoles { get; init; }
 }
-internal sealed record PublicLane(DraftWinRate? Champion, DraftWinRate? Matchup, string Patch);
+internal sealed record PublicLane(DraftWinRate? Champion, DraftWinRate? Matchup, string Patch, DraftWinRate? Duo = null)
+{
+    // Use the same integer-count role table for both sides whenever available.
+    internal PublicLane WithRoleRate(DraftWinRate? roleRate) => this with { Champion = roleRate ?? Champion };
+}
 
 internal static class OpGgDraftStats
 {
@@ -191,30 +195,73 @@ internal static class OpGgDraftStats
         return new(account, rank, DraftWinRate.From(wins, wins + losses), champions);
     }
 
-    internal static async Task<PublicLane> LaneAsync(string champion, string role, string? opponent, CancellationToken token)
+    // One role table supplies both sides, with integer W/G counts instead
+    // of the rounded win rates in compact champion summaries.
+    internal static async Task<Dictionary<(string Role, string Pick), DraftWinRate>> MetaAsync(CancellationToken token)
     {
-        string position = role.ToLowerInvariant();
-        var payload = string.IsNullOrWhiteSpace(opponent)
-            ? await CallAsync("lol_get_champion_analysis", new
-            {
-                game_mode = "ranked", champion = ChampionCode(champion), position,
-                desired_output_fields = new[] { "data.summary.positions[].name",
-                    "data.summary.positions[].stats.{play,win_rate}", "data.trends.win.version" },
-                client_app = "LeagueDataRecorder"
-            }, token).ConfigureAwait(false)
-            : await CallAsync("lol_get_lane_matchup_guide", new
-            {
-                my_champion = ChampionCode(champion), opponent_champion = ChampionCode(opponent), position,
-                client_app = "LeagueDataRecorder"
-            }, token).ConfigureAwait(false);
+        var payload = await CallAsync("lol_list_lane_meta_champions", new
+        {
+            position = "all",
+            desired_output_fields = LaneMatchups.Roles.Select(r => "data.positions." + r.ToLowerInvariant() +
+                "[].{champion,play,win}").ToArray(),
+            client_app = "LeagueDataRecorder"
+        }, token).ConfigureAwait(false);
+        return ReadMeta(payload);
+    }
+
+    internal static Dictionary<(string Role, string Pick), DraftWinRate> ReadMeta(JsonElement payload)
+    {
+        var records = new Dictionary<(string, string), DraftWinRate>();
+        var positions = Get(Get(payload, "data"), "positions");
+        foreach (var role in LaneMatchups.Roles)
+        foreach (var row in Items(Get(positions, role.ToLowerInvariant())))
+        {
+            var key = OpGg.Slug(Text(row, "champion"));
+            if (key.Length > 0 && DraftWinRate.From(Count(row, "win"), Count(row, "play")) is { } rate)
+                records[(role, key)] = rate;
+        }
+        return records;
+    }
+
+    internal static async Task<DraftWinRate?> DuoAsync(string carry, string support, CancellationToken token)
+    {
+        var payload = await CallAsync("lol_get_champion_synergies", new
+        {
+            champion = ChampionCode(carry), my_position = "adc", synergy_position = "support",
+            desired_output_fields = new[] { "data.synergies[].{champion_name,synergy_champion_name,play,win,position,synergy_position}" },
+            client_app = "LeagueDataRecorder"
+        }, token).ConfigureAwait(false);
+        return ReadDuo(payload, carry, support);
+    }
+
+    internal static DraftWinRate? ReadDuo(JsonElement payload, string carry, string support)
+    {
+        var row = Items(Get(Get(payload, "data"), "synergies")).FirstOrDefault(r =>
+            Position(Text(r, "position")) == "ADC" && Position(Text(r, "synergy_position")) == "Support" &&
+            OpGg.Slug(Text(r, "champion_name")) == OpGg.Slug(carry) &&
+            OpGg.Slug(Text(r, "synergy_champion_name")) == OpGg.Slug(support));
+        return DraftWinRate.From(Count(row, "win"), Count(row, "play"));
+    }
+
+    internal static async Task<PublicLane> LaneAsync(string champion, string role, string opponent, CancellationToken token)
+    {
+        var payload = await CallAsync("lol_get_lane_matchup_guide", new
+        {
+            my_champion = ChampionCode(champion), opponent_champion = ChampionCode(opponent),
+            position = role.ToLowerInvariant(), client_app = "LeagueDataRecorder"
+        }, token).ConfigureAwait(false);
+        if (Text(payload, "my_champion") is { Length: > 0 } from && OpGg.Slug(from) != OpGg.Slug(champion))
+            throw new InvalidDataException("OP.GG returned a different champion.");
         return ReadLane(payload, role, opponent);
     }
 
     internal static PublicLane ReadLane(JsonElement payload, string position, string? opponent)
     {
         var data = Get(payload, "data");
+        if (Position(Text(payload, "position")) is string actual && actual != position)
+            return new(null, null, "");
         var positions = Items(Get(Get(data, "summary"), "positions"));
-        var lane = positions.FirstOrDefault(x => Text(x, "name").Equals(position, StringComparison.OrdinalIgnoreCase));
+        var lane = positions.FirstOrDefault(x => Position(Text(x, "name")) == position);
         var stats = Get(lane, "stats");
         DraftWinRate? champion = null;
         if (Count(stats, "play") is > 0 and int games && Get(stats, "win_rate") is { ValueKind: JsonValueKind.Number } rate

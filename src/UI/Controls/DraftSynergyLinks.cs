@@ -38,7 +38,7 @@ internal sealed class DraftSynergyLinks : Control
         int right = Width - 1;
         int fork = right - ThemeDrawing.Px(this, 10);
         int track = fork - (int)((fork - 5) * (index + 1d) / (links.Length + 1));
-        int rowCenter(int lane) => (int)(Height * (lane + .27) / LaneMatchups.Roles.Length);
+        int rowCenter(int lane) => (int)(Height * (lane + .47) / LaneMatchups.Roles.Length);
         int first = rowCenter(link.FirstLane), second = rowCenter(link.SecondLane);
         int offset = ThemeDrawing.Px(this, 2) * (index - links.Length / 2);
         return [new(right, first), new(fork, first + offset), new(track, first + offset),

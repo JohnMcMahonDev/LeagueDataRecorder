@@ -78,7 +78,7 @@ internal sealed class SpeakerRoleEditorDialog : Form
             BackColor = BackColor,
             ForeColor = ForeColor,
             SelectionBackColor = AppTheme.Selection,
-            SelectionForeColor = Color.White,
+            SelectionForeColor = AppTheme.Text,
             Padding = new Padding(4),
             WrapMode = DataGridViewTriState.True,
         };

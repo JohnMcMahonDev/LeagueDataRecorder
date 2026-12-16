@@ -56,20 +56,23 @@ public partial class Form1
         matchHistoryLoad?.Cancel();
         if (path is null || !File.Exists(path + "_ParsedPostGameData.json")) return;
         string name = Path.GetFileName(path);
-        if (!name.StartsWith("Game_", StringComparison.OrdinalIgnoreCase) || !long.TryParse(name[5..], out long id)) return;
+        if (!name.StartsWith("Game_", StringComparison.OrdinalIgnoreCase) || !long.TryParse(name[5..], out long id) || id <= 0) return;
         using var cts = new CancellationTokenSource(); matchHistoryLoad = cts;
         try
         {
-            bool available = await Task.Run(() => MatchTimelineStore.EnsureAsync(_leagueClientApi, path, id,
-                LogMatchHistory, cts.Token), cts.Token);
-            if (!IsDisposed && !Disposing) RefreshRecordingPatch(path);
-            if (available) await mediaReady;
-            if (available && request == previewRequestId && !IsDisposed && !Disposing && videoReview is not null)
+            bool changed = await Task.Run(async () =>
             {
+                string timeline = MatchTimelineStore.TimelinePath(path), details = MatchTimelineStore.DetailsPath(path);
+                if (File.Exists(timeline) && File.Exists(details)) return false;
+                var before = GameStatsCache.Stamp(path, default);
+                await MatchTimelineStore.EnsureAsync(_leagueClientApi, path, id, LogMatchHistory, cts.Token);
+                return before != GameStatsCache.Stamp(path, default);
+            }, cts.Token);
+            if (!changed || request != previewRequestId || IsDisposed || Disposing) return;
+            RefreshRecordingPatch(path);
+            await mediaReady;
+            if (request == previewRequestId && !IsDisposed && !Disposing && videoReview is not null)
                 await videoReview.RefreshTimelinesAsync(path);
-                if (commsRoleContext is { } context && context.GamePath == path)
-                    await UpdatePreparationPreviewAsync(path, context.Transcript, commsRequestId);
-            }
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException)
@@ -150,20 +153,7 @@ public partial class Form1
         var calls = VideoCallTimeline.Build(callFindings, roles, champions, VideoPortrait);
         var bookmarks = transcript is null ? [] : TranscriptTools.Bookmarks(TranscriptPostProcessor.GroupForDisplay(transcript.Words ?? []));
         videoReview.SetComms(gamePath, captions, status, transcript?.AudioTimelineShiftSeconds ?? 0, calls, tone, bookmarks);
-        if (report is not null) videoReview.SetPreparation(gamePath, report.Preparation);
-        else await UpdatePreparationPreviewAsync(gamePath, transcript, request);
-        if (request != commsRequestId || IsDisposed || Disposing) return;
         UpdateCommsShares(transcript, roles, champions, report);
-    }
-
-    private async Task UpdatePreparationPreviewAsync(string path, TranscriptionResult? transcript, int request)
-    {
-        var preparation = transcript is not null && transcriptionSettings.CallDetectionEnabled
-            ? await Task.Run(() => ObjectivePreparation.Analyze(path, transcript,
-                CommsAnalysis.AudioToGameOffset(path, transcript, new CommsAnalysisReport())))
-            : new ObjectivePreparationReport([], "Transcribe this recording and enable call detection to find preparation windows.");
-        if (request != commsRequestId || IsDisposed || Disposing) return;
-        videoReview?.SetPreparation(path, preparation);
     }
 
     private string? VideoPortrait(string champion)

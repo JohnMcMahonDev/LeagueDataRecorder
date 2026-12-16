@@ -60,9 +60,9 @@ public partial class Form1 : Form
     private int previewRequestId;
     private int commsRequestId;
 
-    private static readonly Color MutedText = AppTheme.Muted;
-    private static readonly Color ErrorText = AppTheme.Error;
-    private static readonly Color SuccessText = AppTheme.Success;
+    private static Color MutedText => AppTheme.Muted;
+    private static Color ErrorText => AppTheme.Error;
+    private static Color SuccessText => AppTheme.Success;
 
     internal sealed record ChampionInfo(string Id, string Name, string IconFileName);
 
@@ -78,9 +78,11 @@ public partial class Form1 : Form
         InitializeReplayAudio();
         InitializeGameSharing();
         InitializeRecordingBookmarks();
+        InitializeDevelopmentWorkspace();
         InitializeDraftWorkspace();
         InitializeGameTools();
         InitializeVideoRetention();
+        InitializeWorkspaceDesign();
         AppTheme.Apply(this);
     }
 
@@ -125,11 +127,15 @@ public partial class Form1 : Form
             loadingIcons = true;
             try
             {
+                // Let the picker use the catalog as icons arrive on first launch.
+                // A single failed download must not hide every available portrait.
+                if (analysisChampionIconPaths.Count == 0)
+                    SetAnalysisChampionIconSource(path, Path.Combine(Path.GetDirectoryName(path)!, "icons"));
                 string source = await LeagueClientApi.CacheChampionIconsAsync(path, token);
                 if (IsDisposed || Disposing || token.IsCancellationRequested) return;
                 SetAnalysisChampionIconSource(path, source);
                 RefreshSelectedDraftIcons();
-                iconsReady = true;
+                iconsReady = analysisChampionIconPaths.Values.Distinct().All(File.Exists);
             }
             finally { loadingIcons = false; }
         }
@@ -205,7 +211,8 @@ public partial class Form1 : Form
         if (recordingSession || stoppingSession)
             return;
 
-        string? phase = await _leagueClientApi.GetGameflowPhaseAsync();
+        int? spectatorTeam = recordingPerspective.SelectedIndex == 1 ? spectatorSide.SelectedIndex == 1 ? 200 : 100 : null;
+        string? phase = spectatorTeam.HasValue ? "None" : await _leagueClientApi.GetGameflowPhaseAsync();
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -249,7 +256,13 @@ public partial class Form1 : Form
         recordedDraftActions.Clear();
 
         currentSessionData = new SessionData(allyTeamTextBox.Text, enemyTeamTextBox.Text)
-        { gameType = GameTypes.Normalize(sessionGameTypeCombo.Text) };
+        {
+            gameType = GameTypes.Normalize(sessionGameTypeCombo.Text),
+            spectatorAllyTeam = spectatorTeam,
+            spectatorVoiceLeadSeconds = spectatorTeam.HasValue ? (double)spectatorVoiceLead.Value : 0
+        };
+        spectatorWindow = IntPtr.Zero;
+        spectatorWindowMissingAt = null;
 
         recordingCTS?.Dispose();
         recordingCTS = new CancellationTokenSource();
@@ -267,7 +280,10 @@ public partial class Form1 : Form
         UpdateStatusLabel();
         UpdateGamesRecorded();
 
-        AppendToLog("Auto-recording enabled. Waiting for League games; each game starts and stops capture automatically.");
+        if (spectatorTeam.HasValue) _ = EnsureChampionDataAsync(icons: false);
+        AppendToLog(spectatorTeam.HasValue
+            ? $"Spectator auto-recording enabled. Allied side: {(spectatorTeam == 100 ? "blue" : "red")}. Waiting for the game window."
+            : "Auto-recording enabled. Waiting for League games; each game starts and stops capture automatically.");
 
         recordingTask = BeginRecording(recordingCTS.Token);
     }
@@ -396,7 +412,8 @@ public partial class Form1 : Form
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                await Poll();
+                if (IsSpectating) await PollSpectatorAsync(cancellationToken);
+                else await Poll();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -410,6 +427,11 @@ public partial class Form1 : Form
         }
         finally
         {
+            try
+            {
+                if (IsSpectating && phaseState == PhaseState.Game) await FinishSpectatorAsync(MediaClock.NowSeconds);
+            }
+            catch (Exception ex) { AppendToLog("Could not finalize spectator recording: " + ex.Message); }
             await CleanupSessionAsync();
         }
     }
@@ -1011,7 +1033,8 @@ public partial class Form1 : Form
 
         AppendToLog("Game Beginning");
 
-        currentGameData = new GameData();
+        currentGameData = new GameData { spectatorAllyTeam = currentSessionData?.spectatorAllyTeam };
+        currentGameData.mediaTiming.SpectatorVoiceLeadSeconds = currentSessionData?.spectatorVoiceLeadSeconds ?? 0;
 
         Task audioStart = TryAudioOperationAsync(StartRecordingAudio, "Could not start audio", retryStart: true);
         StartRecordingVideo();
@@ -1168,7 +1191,7 @@ public partial class Form1 : Form
         if (stoppingSession || savingSession)
         {
             statusLabel.Text = savingSession ? "Saving session…" : "Finishing session…";
-            statusLabel.ForeColor = Color.FromArgb(255, 208, 137);
+            statusLabel.ForeColor = AppTheme.Accent;
             return;
         }
 
@@ -1177,9 +1200,9 @@ public partial class Form1 : Form
             statusLabel.Text = phaseState switch
             {
                 PhaseState.ChampionSelect => "Champion select",
-                PhaseState.Game => "Match in progress",
+                PhaseState.Game => IsSpectating ? "Recording spectator view" : "Match in progress",
                 PhaseState.PostGame => "Saving match…",
-                _ => "Auto-recording enabled · waiting for a game",
+                _ => IsSpectating ? "Waiting for spectator window" : "Auto-recording enabled · waiting for a game",
             };
             statusLabel.ForeColor = SuccessText;
             return;
@@ -1189,12 +1212,12 @@ public partial class Form1 : Form
             startingSession ? "Connecting…"
             : currentSessionData != null ? "Session unsaved"
             : "Ready";
-        statusLabel.ForeColor = Color.FromArgb(229, 235, 246);
+        statusLabel.ForeColor = AppTheme.Text;
     }
 
     private void UpdateGameID()
     {
-        gameIdLabel.Text = currentGameData?.gameId?.ToString() ?? "—";
+        gameIdLabel.Text = currentGameData?.gameId is > 0 and long id ? id.ToString() : "—";
     }
 
     private void UpdateGamesRecorded()
@@ -1310,28 +1333,24 @@ public partial class Form1 : Form
         }
         else BackfillEnemyPicks(gameData, champSelectData);
 
-        if (saveRawDataCheckbox.Checked)
+        bool saveRaw = saveRawDataCheckbox.Checked;
+        var names = (currentSessionData?.allyTeam, currentSessionData?.enemyTeam);
+        await Task.Run(async () =>
         {
-            await File.WriteAllTextAsync(
-                $"{gamePath}_GameData.json",
-                JsonConvert.SerializeObject(gameData, Formatting.Indented)
-            );
-            await File.WriteAllTextAsync(
-                $"{gamePath}_PostGameData.json",
-                JsonConvert.SerializeObject(postGameData, Formatting.Indented)
-            );
-        }
-
-        await File.WriteAllTextAsync(
-            $"{gamePath}_ParsedGameData.json",
-            DataParseHelper.ParseGameData(gameData)
-        );
-        await File.WriteAllTextAsync(
-            $"{gamePath}_ParsedPostGameData.json",
-            DataParseHelper.ParsePostGameData(postGameData, currentSessionData?.allyTeam, currentSessionData?.enemyTeam)
-        );
-
-        await MatchTimelineStore.EnsureAsync(_leagueClientApi, gamePath, gameId, LogMatchHistory);
+            if (saveRaw)
+            {
+                await File.WriteAllTextAsync($"{gamePath}_GameData.json", JsonConvert.SerializeObject(gameData, Formatting.Indented));
+                await File.WriteAllTextAsync($"{gamePath}_PostGameData.json", JsonConvert.SerializeObject(postGameData, Formatting.Indented));
+            }
+            await File.WriteAllTextAsync($"{gamePath}_ParsedGameData.json", DataParseHelper.ParseGameData(gameData));
+            await File.WriteAllTextAsync($"{gamePath}_ParsedPostGameData.json",
+                DataParseHelper.ParsePostGameData(postGameData, names.allyTeam, names.enemyTeam));
+        });
+        if (gameData.spectatorMatchDetails is { } details)
+            await MatchTimelineStore.EnsureAsync(gamePath, gameId, token => _leagueClientApi.GetMatchTimelineAsync(gameId, token, LogMatchHistory),
+                _ => Task.FromResult<string?>(details), LogMatchHistory);
+        else
+            await MatchTimelineStore.EnsureAsync(_leagueClientApi, gamePath, gameId, LogMatchHistory);
 
         // Persist properties with the recording too, so moving a game keeps its type.
         if (RecordingTeamNames.ReadOverride(gamePath) is null && currentSessionData is { } session)
@@ -1340,7 +1359,7 @@ public partial class Form1 : Form
 
         await TrimSavedGameMediaAsync(gamePath, gameData, postGameData);
 
-        if (saveReplayCheckbox.Checked)
+        if (saveReplayCheckbox.Checked && gameId > 0)
         {
             string gameDir = Path.GetDirectoryName(gamePath)!;
             string? replay = await _leagueClientApi.DownloadReplayAsync(gameId, gameDir);
@@ -1407,7 +1426,7 @@ public partial class Form1 : Form
 
                 // Read only headers; the video is never trimmed, shifted, or re-encoded.
                 Mp4VideoTimeline video = await Task.Run(() => Mp4VideoTimeline.Read(videoPath));
-                double offset = audioStart - videoStart;
+                double offset = audioStart - videoStart + timing.SpectatorVoiceLeadSeconds;
                 AudioAlignmentResult result = await MediaTrimmer.AlignAudioToVideoInPlaceAsync(
                     audioPath, offset, video.DurationSeconds);
                 timing.AudioTrimmed = true;
@@ -1448,7 +1467,8 @@ public partial class Form1 : Form
         pollingIntervalInput.Enabled = canEdit;
         gameExpireTimeInput.Enabled = canEdit;
         allyTeamTextBox.Enabled = enemyTeamTextBox.Enabled = canEdit;
-        sessionGameTypeCombo.Enabled = canEdit;
+        sessionGameTypeCombo.Enabled = recordingPerspective.Enabled = canEdit;
+        spectatorSide.Enabled = spectatorVoiceLead.Enabled = canEdit && recordingPerspective.SelectedIndex == 1;
         recordVideoCheckbox.Enabled = recordAudioCheckbox.Enabled = canEdit;
         UpdateAudioSourceControls();
         saveReplayCheckbox.Enabled = saveRawDataCheckbox.Enabled = canEdit;
@@ -1473,7 +1493,7 @@ public partial class Form1 : Form
     {
         button.Enabled = enabled;
         button.BackColor = enabled ? AppTheme.Primary : AppTheme.Inset;
-        button.ForeColor = enabled ? Color.White : MutedText;
+        button.ForeColor = enabled ? AppTheme.OnPrimary : MutedText;
         button.FlatAppearance.BorderColor = enabled ? AppTheme.Primary : AppTheme.Border;
     }
 

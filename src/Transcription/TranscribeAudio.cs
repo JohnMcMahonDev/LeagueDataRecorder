@@ -788,6 +788,7 @@ public static partial class TranscribeAudio
             if (samples.Length == 0)
                 throw new InvalidDataException("The recording contains no audio samples.");
 
+            List<AudioRange>? speech = null;
             if (existingRttm is not null)
             {
                 log?.Invoke("Reusing the existing RTTM; NeMo will not run again.");
@@ -821,16 +822,18 @@ public static partial class TranscribeAudio
             else
             {
                 log?.Invoke("Running NeMo speaker diarization.");
-                diarizationExecution = await NemoRuntime
-                    .RunAsync(
-                        normalizedWav,
-                        RequireFile(diarizationModelPath, "NeMo diarization model"),
-                        workRttm,
-                        options,
-                        log,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+                var diarization = NemoRuntime.RunAsync(normalizedWav,
+                    RequireFile(diarizationModelPath, "NeMo diarization model"),
+                    workRttm, options, log, cancellationToken);
+                if (vadModelPath is not null && Environment.ProcessorCount >= 4)
+                {
+                    // The VAD reads normalized samples while the separate NeMo process reads the WAV.
+                    var detect = Task.Run(() => FindSpeechAsync(samples, vadModelPath, Math.Min(threads, 2),
+                        options.Vad, cancellationToken), cancellationToken);
+                    await Task.WhenAll(diarization, detect).ConfigureAwait(false);
+                    speech = await detect.ConfigureAwait(false);
+                }
+                diarizationExecution = await diarization.ConfigureAwait(false);
             }
             RequireFile(workRttm, "RTTM output from NeMo-Speech");
             List<DiarizationTurn> turns = ReadRttm(workRttm);
@@ -840,7 +843,7 @@ public static partial class TranscribeAudio
                 .OrderBy(speaker => speaker, StringComparer.Ordinal)
                 .ToArray();
 
-            List<AudioRange> speech = await FindSpeechAsync(
+            speech ??= await FindSpeechAsync(
                     samples,
                     vadModelPath,
                     threads,

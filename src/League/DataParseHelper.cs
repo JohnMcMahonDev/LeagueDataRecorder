@@ -6,6 +6,17 @@ namespace League_Data_Recorder
 {
     internal static class DataParseHelper
     {
+        internal static double? TotalGold(JToken player)
+        {
+            foreach (string path in new[] { "totalGold", "totalGoldEarned", "scores.totalGold", "scores.goldEarned" })
+                if (player.SelectToken(path) is JValue value && value.Type is (JTokenType.Integer or JTokenType.Float))
+                {
+                    double gold = value.Value<double>();
+                    if (double.IsFinite(gold) && gold >= 0) return gold;
+                }
+            return null;
+        }
+
         public static string ParseGameData(GameData gameData)
         {
             JObject result = new JObject
@@ -25,21 +36,11 @@ namespace League_Data_Recorder
             Dictionary<string, JObject> playerObjects = new();
 
             // Prevent duplicate events across frames.
-            HashSet<int> recordedEventIds = new();
+            HashSet<string> recordedEventIds = new(StringComparer.Ordinal);
 
             // Capture exact cumulative team totals only when every roster member
             // supplies totalGold. Ordinary Live Client Data often does not.
             JArray teamGold = (JArray)result["teamGold"]!;
-            static double? TotalGold(JToken player)
-            {
-                foreach (string path in new[] { "totalGold", "totalGoldEarned", "scores.totalGold", "scores.goldEarned" })
-                    if (player.SelectToken(path) is JValue value && value.Type is (JTokenType.Integer or JTokenType.Float))
-                    {
-                        double gold = value.Value<double>();
-                        if (double.IsFinite(gold) && gold >= 0) return gold;
-                    }
-                return null;
-            }
             double? previousGold = null;
 
             static JToken? Get(JToken? source, string path)
@@ -62,11 +63,11 @@ namespace League_Data_Recorder
                 }
 
                 JToken? currentGameData = root["gameData"];
-                double time = currentGameData?["gameTime"]?.Value<double>() ?? 0;
+                double? time = currentGameData?["gameTime"]?.Value<double>();
 
                 // Game information.
 
-                if (gameInfo.Count == 0)
+                if (gameInfo.Count == 0 && currentGameData is not null)
                 {
                     gameInfo["gameMode"] = Get(currentGameData, "gameMode");
                     gameInfo["mapName"] = Get(currentGameData, "mapName");
@@ -74,7 +75,7 @@ namespace League_Data_Recorder
                     gameInfo["mapTerrain"] = Get(currentGameData, "mapTerrain");
                 }
 
-                gameInfo["duration"] = time;
+                if (time.HasValue) gameInfo["duration"] = time;
 
                 // Players.
 
@@ -122,6 +123,8 @@ namespace League_Data_Recorder
                             players.Add(playerData);
                         }
 
+                        if (!time.HasValue) continue;
+
                         // Build the player's current state.
                         JObject state = new JObject
                         {
@@ -137,6 +140,14 @@ namespace League_Data_Recorder
 
                             ["isDead"] = Get(player, "isDead")
                         };
+
+                        // Keep coordinates from feeds that supply them. A role string
+                        // in the same field is not a map position.
+                        if (player["position"] is JObject point && point["x"] != null && point["y"] != null)
+                            state["position"] = point.DeepClone();
+
+                        if (player["currentGold"] is JValue { Type: JTokenType.Float or JTokenType.Integer } wallet)
+                            state["currentGold"] = wallet.DeepClone();
 
                         // Items.
 
@@ -171,12 +182,8 @@ namespace League_Data_Recorder
                     foreach (JObject gameEvent in
                         gameEvents.OfType<JObject>())
                     {
-                        int? eventId = gameEvent.Value<int?>("EventID");
-
-                        if (!eventId.HasValue)
-                            continue;
-
-                        if (!recordedEventIds.Add(eventId.Value))
+                        string eventKey = gameEvent["EventID"]?.ToString() ?? gameEvent.ToString(Formatting.None);
+                        if (!recordedEventIds.Add(eventKey))
                             continue;
 
                         // Preserve the entire event because different
@@ -185,7 +192,7 @@ namespace League_Data_Recorder
                     }
                 }
 
-                if (root["allPlayers"] is JArray goldPlayers)
+                if (time.HasValue && root["allPlayers"] is JArray goldPlayers)
                 {
                     var blue = goldPlayers.Where(p => p.Value<string>("team") is "ORDER" or "BLUE" or "100").ToArray();
                     var red = goldPlayers.Where(p => p.Value<string>("team") is "CHAOS" or "RED" or "200").ToArray();
@@ -197,7 +204,7 @@ namespace League_Data_Recorder
 
                 JToken? goldToken = root["activePlayer"]?["currentGold"];
 
-                if (goldToken != null &&
+                if (time.HasValue && goldToken != null &&
                     goldToken.Type != JTokenType.Null)
                 {
                     double gold = goldToken.Value<double>();
@@ -242,6 +249,9 @@ namespace League_Data_Recorder
             string[] gameFields =
             {
                 "gameId",
+                "recordingTeamId",
+                "statsSource",
+                "partialStats",
                 "gameVersion",
                 "mapId",
                 "gameLength",

@@ -7,7 +7,7 @@ namespace League_Data_Recorder;
 
 internal static partial class CommsAnalysis
 {
-    // Time limits describe conversational continuity, not a desired count or game-specific calibration.
+    // Limit how long a call can inherit context from an earlier statement.
     private const double ContextSeconds = 8, RepeatSeconds = 4, FragmentGapSeconds = 1.6;
     private sealed record SpeechToken(WordResult Word, int Order)
     {
@@ -517,7 +517,7 @@ internal static partial class CommsAnalysis
         if (targets.Length != 1 || targets[0].Ally != false || targets[0].Role != "jungle") return null;
         var source = recent.OrderByDescending(f => f.Time).First();
         // The same speaker can resume a topic after an interruption, but a new named
-        // subject anywhere in the conversation prevents silently borrowing that topic.
+        // subject in the transcript prevents reusing that topic.
         if (history.Any(f => f.Time > source.Time && f.Time <= at && PlayerKey(f.Player) != PlayerKey(targets[0]))) return null;
         return new(targets[0], "same-speaker tracking continuation",
             $"Same speaker resumes the unique named jungle topic within {ContextSeconds:0}s: “{source.Text}” (audio {source.Time:F2}s). The direction is stated in the current fragment.", source.Time);

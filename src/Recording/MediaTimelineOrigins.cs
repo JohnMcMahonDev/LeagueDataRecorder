@@ -18,7 +18,7 @@ internal static class MediaTimelineOrigins
         // that, AudioTrimmed meant "trimmed to game start", even when video
         // trimming failed or was disabled. Never substitute the MP4 origin here.
         return Finite(timing.AudioTrimmed ? timing.GameStartClockSeconds
-            : timing.AudioFileStartClockSeconds);
+            : timing.AudioFileStartClockSeconds + timing.SpectatorVoiceLeadSeconds);
     }
 
     internal static double? PlaybackVideo(GameMediaTiming? timing, string gamePath, out string note)

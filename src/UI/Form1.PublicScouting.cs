@@ -2,7 +2,7 @@ namespace League_Data_Recorder;
 
 public partial class Form1
 {
-    private Button scoutLoad = null!, scoutUseRoster = null!;
+    private Button scoutLoad = null!, scoutUseRoster = null!, scoutUseAllies = null!;
     private DarkTranscriptGrid scoutChampions = null!;
     private Label scoutChampionHeading = null!;
 
@@ -12,9 +12,11 @@ public partial class Form1
     {
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new(0, 4, 0, 0) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (int height in new[] { 38, 25, 196, 30 })
+        foreach (int height in new[] { 44, 30 })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 48));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 52));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
 
         var actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
@@ -23,7 +25,7 @@ public partial class Form1
         scoutRoster = new TextBox
         {
             Dock = DockStyle.Fill, Margin = new Padding(0, 5, 8, 0),
-            PlaceholderText = "OP.GG multi link or up to five Riot IDs", AccessibleName = "Enemy roster"
+            PlaceholderText = "OP.GG multi link or up to five Riot IDs", AccessibleName = "Roster for either team"
         };
         scoutLoad = WorkspaceButton("Load roster", 116, primary: true);
         scoutLoad.Enabled = false;
@@ -43,14 +45,15 @@ public partial class Form1
         actions.Controls.Add(scoutLoad, 1, 0);
         layout.Controls.Add(actions, 0, 0);
 
-        scoutStatus = AnalysisLabel("");
+        scoutStatus = AnalysisLabel("Load one team at a time, then assign it to allies or enemies. The other roster stays on the board.");
         scoutStatus.AutoEllipsis = true;
         layout.Controls.Add(scoutStatus, 0, 1);
-        scoutingGrid = ScoutGrid("Scouted roster", ("Riot ID", 35), ("Solo queue rank", 24), ("Solo queue win %", 20), ("Solo queue role · scope", 21));
+        scoutingGrid = ScoutGrid("Scouted roster", ("Riot ID", 35), ("Solo queue rank", 24), ("Solo queue win %", 20), ("Primary role · scope", 21));
         scoutingGrid.SelectionChanged += (_, _) => UpdateScoutPicks();
         layout.Controls.Add(scoutingGrid, 0, 2);
 
         scoutChampionHeading = AnalysisLabel("Ranked champion pool", true);
+        scoutChampionHeading.AutoEllipsis = true;
         layout.Controls.Add(scoutChampionHeading, 0, 3);
         scoutChampions = ScoutGrid("Selected player's ranked champion pool", ("Champion", 44), ("Games", 16), ("Win %", 18), ("W–L", 22));
         scoutChampions.RowTemplate.Height = 30;
@@ -61,24 +64,24 @@ public partial class Form1
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false, Margin = new Padding(0, 6, 0, 0)
         };
-        scoutUseRoster = WorkspaceButton("Assign roster to draft", 174, primary: true);
-        scoutUseRoster.Enabled = false;
-        scoutUseRoster.Click += (_, _) =>
+        scoutUseRoster = WorkspaceButton("Assign to enemies", 166, primary: true);
+        scoutUseAllies = WorkspaceButton("Assign to allies", 158);
+        scoutUseRoster.Enabled = scoutUseAllies.Enabled = false;
+        scoutUseRoster.Click += (_, _) => { ApplyScoutedRoster(false); showDraft(); };
+        scoutUseAllies.Click += (_, _) => { ApplyScoutedRoster(true); showDraft(); };
+        var reset = WorkspaceButton("Reset rosters", 144);
+        reset.Click += (_, _) =>
         {
-            var suggested = DraftResearch.SuggestEnemyLanes(scoutedPlayers);
-            changingDraft = true;
-            try
-            {
-                foreach (var slot in slots)
-                    slot.EnemyPlayer.SelectedItem = suggested.TryGetValue(slot.Role, out var player) ? player.Account : "Unassigned";
-            }
-            finally { changingDraft = false; }
-            UpdateEnemyPickLists();
-            EvaluateDraft();
-            showDraft();
+            importedAllies = importedEnemies = [];
+            importedAllyRegion = importedEnemyRegion = null;
+            foreach (var slot in slots) slot.AllyPlayer.Tag = null;
+            PopulateScoutedPlayers(new Dictionary<string, PublicPlayer>());
+            PopulateDraft();
+            scoutStatus.Text = "Draft rosters reset to recorded allies and unassigned enemies.";
         };
-        historyToolTip.SetToolTip(scoutUseRoster, "Assign unique roles using season solo queue role shares, with recent games as a fallback.");
-        assign.Controls.Add(scoutUseRoster);
+        foreach (var action in new[] { scoutUseRoster, scoutUseAllies })
+            historyToolTip.SetToolTip(action, "Use season roles, then recent games. Remaining players fill open slots in roster order. Check the assignments on the board.");
+        assign.Controls.AddRange([scoutUseRoster, scoutUseAllies, reset]);
         layout.Controls.Add(assign, 0, 5);
         page.Controls.Add(layout);
     }
@@ -87,7 +90,8 @@ public partial class Form1
     {
         var grid = AnalysisGrid(name);
         grid.AutoGenerateColumns = false;
-        grid.ColumnHeadersHeight = 32;
+        grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 2, 8, 2);
+        grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
         grid.RowTemplate.Height = 32;
         foreach (var (title, weight) in columns)
             grid.Columns.Add(new DataGridViewTextBoxColumn
@@ -112,10 +116,9 @@ public partial class Form1
         scoutedPlayers = [];
         scoutedRegion = null;
         scoutingGrid.Rows.Clear();
-        scoutUseRoster.Enabled = false;
+        scoutUseRoster.Enabled = scoutUseAllies.Enabled = false;
         scoutStatus.Text = status;
         UpdateScoutPicks();
-        PopulateScoutedPlayers();
     }
 
     private async Task LoadPublicRosterAsync()
@@ -171,8 +174,7 @@ public partial class Form1
             }
             int season = scoutedPlayers.Count(player => player.HasSeasonRoles);
             scoutStatus.Text = $"OP.GG {region.ToUpperInvariant()} · {scoutedPlayers.Length}/{ids.Length} profiles · {season} with season roles";
-            scoutUseRoster.Enabled = suggested.Count > 0;
-            PopulateScoutedPlayers();
+            scoutUseRoster.Enabled = scoutUseAllies.Enabled = scoutedPlayers.Length > 0;
             var first = scoutingGrid.Rows.Cast<DataGridViewRow>().FirstOrDefault(row => row.Tag is PublicPlayer);
             if (first is not null) scoutingGrid.CurrentCell = first.Cells[0];
             UpdateScoutPicks();
@@ -188,22 +190,40 @@ public partial class Form1
         }
     }
 
-    private void PopulateScoutedPlayers()
+    private void ApplyScoutedRoster(bool allies)
+    {
+        if (scoutedRegion == null || scoutedPlayers.Length == 0) return;
+        var assignment = DraftResearch.AssignRoster(scoutedPlayers);
+        if (allies)
+        {
+            importedAllies = scoutedPlayers.ToArray();
+            importedAllyRegion = scoutedRegion;
+            foreach (var player in importedAllies)
+                draftProfiles[(scoutedRegion, player.Account.ToUpperInvariant())] = player;
+            PopulateDraft(assignment);
+        }
+        else
+        {
+            importedEnemies = scoutedPlayers.ToArray();
+            importedEnemyRegion = scoutedRegion;
+            PopulateScoutedPlayers(assignment);
+        }
+    }
+
+    private void PopulateScoutedPlayers(IReadOnlyDictionary<string, PublicPlayer> assigned)
     {
         changingDraft = true;
         try
         {
             foreach (var slot in slots)
             {
-                string? selected = slot.EnemyPlayer.SelectedItem as string;
                 slot.EnemyPlayer.Items.Clear();
                 slot.EnemyPlayer.Items.Add("Unassigned");
-                slot.EnemyPlayer.Items.AddRange(scoutedPlayers.Select(p => p.Account).ToArray());
-                slot.EnemyPlayer.SelectedIndex = slot.EnemyPlayer.Items.IndexOf(selected ?? "") is >= 0 and int i ? i : 0;
+                slot.EnemyPlayer.Items.AddRange(importedEnemies.Select(p => p.Account).ToArray());
+                slot.EnemyPlayer.SelectedItem = assigned.TryGetValue(slot.Role, out var player) ? player.Account : "Unassigned";
             }
         }
         finally { changingDraft = false; }
-        UpdateEnemyPickLists();
         EvaluateDraft();
     }
 

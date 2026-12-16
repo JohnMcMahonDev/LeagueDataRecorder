@@ -54,7 +54,7 @@ internal static class VideoRetention
                 {
                     if (folder == root && sub.Name.Equals("Archive", StringComparison.OrdinalIgnoreCase)) continue;
                     string? game = null;
-                    if (keep != null && folder == root && Regex.Match(sub.Name, @"^(Game_[1-9]\d*)_[a-zA-Z0-9_-]+$") is { Success: true } m)
+                    if (keep != null && folder == root && Regex.Match(sub.Name, @"^(Game_-?[1-9]\d*)_[a-zA-Z0-9_-]+$") is { Success: true } m)
                         game = Path.Combine(sub.FullName, m.Groups[1].Value);
                     Visit(sub, game);
                 }

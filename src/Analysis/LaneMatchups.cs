@@ -36,21 +36,6 @@ internal static class LaneMatchups
         { return new([], "Lane histories could not be read: " + ex.Message); }
     }
 
-    internal static IReadOnlyDictionary<int, LaneTimeline> ReadTeams(string path, JsonElement post)
-    {
-        try
-        {
-            using var details = Open(MatchTimelineStore.DetailsPath(path));
-            using var timeline = Open(MatchTimelineStore.TimelinePath(path));
-            var frames = timeline?.RootElement ?? Get(post, "timeline");
-            var people = details?.RootElement ?? default;
-            return new[] { 100, 200 }.ToDictionary(team => team, team => Build(frames, people, post, team));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        { return new[] { 100, 200 }.ToDictionary(team => team,
-            _ => new LaneTimeline([], "Lane histories could not be read: " + ex.Message)); }
-    }
-
     internal static LaneTimeline Build(JsonElement timeline, JsonElement details, JsonElement post, int? team)
     {
         if (team is not (100 or 200)) return new([], "Lane differences need a known team side.");

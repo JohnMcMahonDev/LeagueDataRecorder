@@ -22,7 +22,8 @@ public partial class Form1
         var analysisPage = WorkspacePage("Analysis");
         var devicePage = WorkspacePage("Devices");
         var renderingPage = WorkspacePage("Video");
-        settingsTabs.TabPages.AddRange([speechPage, analysisPage, renderingPage, devicePage]);
+        var appearance = WorkspacePage("Appearance");
+        settingsTabs.TabPages.AddRange([speechPage, analysisPage, renderingPage, devicePage, appearance]);
         InitializeRenderingSettings(renderingPage);
 
         devicesPageTab.Controls.Remove(devicesLayout);
@@ -40,7 +41,7 @@ public partial class Form1
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(devicesTitle, 0, 0);
-        root.Controls.Add(SectionNavigation(settingsTabs, (speechPage, "Speech"), (analysisPage, "Analysis"), (renderingPage, "Video"), (devicePage, "Devices")), 0, 1);
+        root.Controls.Add(SectionNavigation(settingsTabs, (speechPage, "Speech"), (analysisPage, "Analysis"), (renderingPage, "Video"), (devicePage, "Devices"), (appearance, "Appearance")), 0, 1);
         root.Controls.Add(settingsTabs, 0, 2);
         devicesPageTab.Controls.Add(root);
 
@@ -121,6 +122,8 @@ public partial class Form1
             card.SizeChanged += (_, _) => label.MaximumSize = new Size(Math.Max(100, card.ClientSize.Width - 36), 0);
             Wide(card, label);
         }
+        BuildAppearance(appearance);
+
         var asr = Card("Transcription · Whisper");
         Number(asr, "BeamSize", "Beam size", 1, 20);
         Number(asr, "ChunkSeconds", "Chunk duration (seconds)", 1, 120);
@@ -529,7 +532,7 @@ public partial class Form1
             Text =
                 "Device availability and the backend used for the latest transcription.",
             Font = new Font("Segoe UI", 11, FontStyle.Bold),
-            ForeColor = Color.White,
+            ForeColor = AppTheme.Text,
         };
         var details = new TextBox
         {

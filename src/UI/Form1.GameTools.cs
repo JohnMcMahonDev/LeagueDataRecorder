@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace League_Data_Recorder;
@@ -6,7 +8,9 @@ namespace League_Data_Recorder;
 public partial class Form1
 {
     private ToolStripMenuItem? exportReportMenuItem;
+    private ToolStripMenuItem? shareScorecardMenuItem;
     private bool exportingReport;
+    private bool sharingScorecard;
     private (TranscriptMatch Hit, bool Play)? pendingSearchResult;
 
     private void InitializeGameTools()
@@ -26,6 +30,12 @@ public partial class Form1
         };
         exportReportMenuItem.Click += async (_, _) => await ExportReportAsync();
         recordingActionsMenu.Items.Insert(copyGameDataMenuItem is { } copy ? recordingActionsMenu.Items.IndexOf(copy) + 1 : 0, exportReportMenuItem);
+        shareScorecardMenuItem = new ToolStripMenuItem("Share Scorecard")
+        {
+            ToolTipText = "Copy a game scorecard image to paste into Discord."
+        };
+        shareScorecardMenuItem.Click += async (_, _) => await ShareScorecardAsync();
+        recordingActionsMenu.Items.Insert(recordingActionsMenu.Items.IndexOf(exportReportMenuItem) + 1, shareScorecardMenuItem);
         if (editTeamNamesMenuItem != null)
         {
             var menu = recordingActionsMenu.Items;
@@ -42,6 +52,65 @@ public partial class Form1
         UpdateWorkspaceHistoryActions();
     }
 
+    private async Task ShareScorecardAsync()
+    {
+        if (sharingScorecard || copyingGameData || deletingRecording || shuttingDownServices ||
+            GetSelectedRecording() is not { } selected) return;
+
+        string path = selected.Name;
+        string root = folderTextBox.Text.Trim();
+        var token = backgroundServices.Token;
+        var portraits = new Dictionary<string, string>(analysisChampionIconPaths, StringComparer.OrdinalIgnoreCase);
+        sharingScorecard = true;
+        UpdateWorkspaceHistoryActions();
+        ShowGameCopyStatus("Preparing scorecard…", AppTheme.Muted);
+        try
+        {
+            using var image = await Task.Run(() =>
+            {
+                var data = GameAnalysis.LoadRecording(path, root, token);
+                token.ThrowIfCancellationRequested();
+                return GameScorecard.Render(data, portraits);
+            }, token);
+            if (IsDisposed || Disposing || shuttingDownServices || token.IsCancellationRequested) return;
+            if (deletingRecording || !string.Equals(GetSelectedRecording()?.Name, path, StringComparison.OrdinalIgnoreCase))
+            {
+                ShowGameCopyStatus("Selection changed. Share the new game.", AppTheme.Muted);
+                return;
+            }
+
+            using var png = new MemoryStream();
+            image.Save(png, ImageFormat.Png);
+            png.Position = 0;
+            var clipboard = new DataObject();
+            clipboard.SetData("PNG", false, png);
+            clipboard.SetData(DataFormats.Bitmap, true, image);
+            Clipboard.SetDataObject(clipboard, true, 3, 100);
+            ShowGameCopyStatus("Scorecard copied. Ctrl+V in Discord.", AppTheme.Success);
+            if (copiedGameStatus is not null)
+                historyToolTip.SetToolTip(copiedGameStatus, "Paste the scorecard image into Discord with Ctrl+V.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (IsDisposed || Disposing || shuttingDownServices) return;
+            string message = ex switch
+            {
+                ExternalException => "Clipboard busy. Try Share Scorecard again.",
+                InvalidDataException => "No usable game stats for the scorecard.",
+                _ => "Could not copy the scorecard."
+            };
+            ShowGameCopyStatus(message, AppTheme.Error);
+            if (copiedGameStatus is not null) historyToolTip.SetToolTip(copiedGameStatus, ex.Message);
+            LogMatchHistory("Could not share scorecard: " + ex.Message);
+        }
+        finally
+        {
+            sharingScorecard = false;
+            if (!IsDisposed && !Disposing && !shuttingDownServices) UpdateWorkspaceHistoryActions();
+        }
+    }
+
     private async Task ExportReportAsync()
     {
         if (exportingReport || deletingRecording || GetSelectedRecording() is not { } item) return;
@@ -52,6 +121,7 @@ public partial class Form1
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         if (!Path.GetExtension(dialog.FileName).Equals(".html", StringComparison.OrdinalIgnoreCase))
         { MessageBox.Show(this, "Use an .html filename.", "Export game report"); return; }
+        var portraits = new Dictionary<string, string>(analysisChampionIconPaths, StringComparer.OrdinalIgnoreCase);
         exportingReport = true;
         UpdateWorkspaceHistoryActions();
         ShowGameCopyStatus("Preparing game report…", MutedText);
@@ -73,7 +143,7 @@ public partial class Form1
                 string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
-                    await File.WriteAllTextAsync(temp, GameHtmlReport.Build(data), token);
+                    await File.WriteAllTextAsync(temp, GameHtmlReport.Build(data, portraits), token);
                     File.Move(temp, file, true);
                 }
                 finally { if (File.Exists(temp)) File.Delete(temp); }

@@ -329,28 +329,6 @@ internal static partial class CommsAnalysis
         return value.StartsWith("end", StringComparison.Ordinal) ? new("end", "End") : new("take", "Take");
     }
 
-    internal static bool NegatedObjectiveMention(string text, int index, int length)
-    {
-        // An exclusion applies within its clause; a later positive plan can still start preparation.
-        string before = text[..index].Replace('’', '\'');
-        before = Regex.Replace(before, @"(?<negative>" + ObjectiveNegationPattern + @")[.!](?=\s+(?:" + ObjectiveActionPattern + @"))",
-            m => m.Groups["negative"].Value + " ", Rx);
-        var boundaries = Regex.Matches(before, @"[,;.!?]|\b(?:but|instead|however|because)\b", Rx);
-        int start = boundaries.Count == 0 ? 0 : boundaries[^1].Index + boundaries[^1].Length;
-        string clause = before[start..];
-        var negative = Regex.Matches(clause, ObjectiveNegationPattern, Rx).Cast<Match>().LastOrDefault();
-        if (negative is null)
-        {
-            string after = text[(index + length)..].Replace('’', '\'');
-            bool topicFirst = Regex.IsMatch(after, @"^[,\s]*(?:" + ObjectiveLeadPattern[1..^1] + @")(?:" + ObjectiveActionPattern + @")", Rx)
-                && Regex.IsMatch(after, @"^[,\s]*(?:(?:we|you|i|should|just)\s+)*(?:" + ObjectiveNegationPattern + @")", Rx);
-            return topicFirst || Regex.IsMatch(clause, @"\bno\s+(?:more\s+)?$", Rx);
-        }
-        string rest = clause[(negative.Index + negative.Length)..];
-        if (Regex.IsMatch(rest, @"\b(?:and|then)\s+(?:we|you|i|let's|lets)\b", Rx)) return false;
-        return string.IsNullOrWhiteSpace(rest) || Regex.IsMatch(rest, ObjectiveActionPattern, Rx);
-    }
-
     private static List<ObjectiveTarget> ObjectiveTargets(string text)
     {
         var result = new List<ObjectiveTarget>();

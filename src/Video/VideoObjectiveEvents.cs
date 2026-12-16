@@ -12,18 +12,19 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
 {
     internal static VideoObjectiveEventsTimeline Read(string gamePath)
     {
+        using var files = new ReviewTimelineFiles(gamePath);
+        return Read(files);
+    }
+
+    internal static VideoObjectiveEventsTimeline Read(ReviewTimelineFiles files)
+    {
+        if (files.Shift is not double shift) return new([], files.Note);
         try
         {
-            string livePath = gamePath + "_ParsedGameData.json", timingPath = gamePath + "_MediaTiming.json";
-            if (!File.Exists(livePath)) return new([], "Objective captures need saved live game events.");
-            if (!File.Exists(timingPath)) return new([], "Objective capture positions need saved capture timing.");
-            using var live = JsonDocument.Parse(File.ReadAllText(livePath));
-            var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(timingPath),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (!MediaTimelineOrigins.TryGameToVideoShift(timing, gamePath, out double shift, out string timingNote))
-                return new([], "Objective capture positions are unavailable: " + timingNote);
-            using var post = OptionalPost(gamePath);
-            var result = Build(live.RootElement, post?.RootElement ?? default, shift);
+            var events = ObjectiveCaptures.Merge(files.Live, files.Post, files.Timeline, shift);
+            string timingNote = files.Note;
+            var result = new VideoObjectiveEventsTimeline(events,
+                events.Count == 0 ? "No saved objective captures." : "Objective captures and structures taken, shown on the video clock.");
             return timingNote.Length == 0 || result.Events.Count == 0 ? result
                 : result with { Status = result.Status + " " + timingNote };
         }
@@ -64,7 +65,8 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
             string type = Text(e, "EventName");
             string kind = type switch
             {
-                "DragonKill" => Text(e, "DragonType").Equals("Elder", StringComparison.OrdinalIgnoreCase) ? "elder" : "dragon",
+                "DragonKill" => Text(e, "DragonType") switch
+                { "" => "drake", var v when v.StartsWith("Elder", StringComparison.OrdinalIgnoreCase) => "elder", _ => "dragon" },
                 "BaronKill" => "baron", "HeraldKill" => "herald", "HordeKill" or "VoidGrubKill" or "VoidGrubsKill" => "grubs",
                 "TurretKilled" or "TurretKill" => "tower", "InhibKilled" or "InhibitorKilled" => "inhibitor",
                 "NexusKilled" or "NexusDestroyed" => "nexus", _ => ""
@@ -93,7 +95,7 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
             string label = kind switch
             {
                 "dragon" => Text(e, "DragonType") is { Length: > 0 } dragon ? dragon + " dragon" : "Dragon",
-                "elder" => "Elder dragon", "baron" => "Baron", "herald" => "Rift Herald", "grubs" => "Void grub",
+                "drake" => "Dragon", "elder" => "Elder dragon", "baron" => "Baron", "herald" => "Rift Herald", "grubs" => "Void grub",
                 "tower" => "Tower destroyed", "inhibitor" => "Inhibitor destroyed", "nexus" => "Nexus destroyed", _ => "Objective"
             };
             cues.Add(new("taken|" + key, at + videoShift, at, kind, label, side, owner, killer, target));
@@ -103,11 +105,6 @@ internal sealed record VideoObjectiveEventsTimeline(IReadOnlyList<VideoObjective
             : "Recorded objective captures and structure destructions. Times use the game/video capture clock; team is unknown when evidence is missing or contradictory. Replay pauses or speed changes can affect alignment.");
     }
 
-    private static JsonDocument? OptionalPost(string path)
-    {
-        try { return File.Exists(path + "_ParsedPostGameData.json") ? JsonDocument.Parse(File.ReadAllText(path + "_ParsedPostGameData.json")) : null; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
-    }
     private static int? Team(string value) => value.ToUpperInvariant() switch { "100" or "ORDER" or "BLUE" => 100, "200" or "CHAOS" or "RED" => 200, _ => null };
     private static JsonElement Get(JsonElement value, string name)
     {

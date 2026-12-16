@@ -30,12 +30,13 @@ public partial class Form1
         devicesTitle.Text = "Settings";
         appSubtitle.Text = "Team recordings and analysis";
         navigationLayout.Controls.Remove(devicesNavButton);
-        navigationLayout.ColumnCount = 3;
+        navigationLayout.ColumnCount = 5;
         navigationLayout.ColumnStyles.Clear();
-        for (int i = 0; i < 3; i++) navigationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        navigationLayout.Width = 330;
+        foreach (int width in new[] { 94, 94, 94, 168, 116 })
+            navigationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
+        navigationLayout.Width = 566;
         appHeaderLayout.ColumnCount = 3;
-        appHeaderLayout.ColumnStyles[1].Width = 330;
+        appHeaderLayout.ColumnStyles[1].Width = 566;
         appHeaderLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
         devicesNavButton.Dock = DockStyle.None;
         devicesNavButton.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -135,11 +136,11 @@ public partial class Form1
         settingsLayout.SuspendLayout();
         try
         {
-            ResetWorkspaceTable(settingsLayout, 1, 13);
+            ResetWorkspaceTable(settingsLayout, 1, 14);
             settingsLayout.AutoSize = true;
             settingsLayout.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             settingsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 36, 26, 56, 62, 32, 60, 25, 34, 0, 27, 38, 34, 56 })
+            foreach (int height in new[] { 36, 26, 56, 62, 62, 32, 60, 25, 34, 0, 27, 38, 34, 56 })
                 settingsLayout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, height));
 
             teamsTitle.Text = "Match details";
@@ -162,13 +163,15 @@ public partial class Form1
             match.Controls.Add(sessionGameTypeCombo, 0, 1);
             match.Controls.Add(regionBox, 1, 1);
             settingsLayout.Controls.Add(match, 0, 3);
-            AddWorkspaceControl(settingsLayout, captureTitle, 0, 4);
-            AddWorkspaceControl(settingsLayout, captureLayout, 0, 5);
-            settingsLayout.Controls.Add(AnalysisLabel("Voice source"), 0, 6);
+            var perspective = CreateRecordingPerspectiveControls();
+            settingsLayout.Controls.Add(perspective, 0, 4);
+            AddWorkspaceControl(settingsLayout, captureTitle, 0, 5);
+            AddWorkspaceControl(settingsLayout, captureLayout, 0, 6);
+            settingsLayout.Controls.Add(AnalysisLabel("Voice source"), 0, 7);
             voiceSourceInput.Margin = new Padding(0, 2, 6, 0);
-            settingsLayout.Controls.Add(voiceSourceInput, 0, 7);
-            settingsLayout.Controls.Add(voiceSourceHint, 0, 8);
-            AddWorkspaceControl(settingsLayout, folderLabel, 0, 9);
+            settingsLayout.Controls.Add(voiceSourceInput, 0, 8);
+            settingsLayout.Controls.Add(voiceSourceHint, 0, 9);
+            AddWorkspaceControl(settingsLayout, folderLabel, 0, 10);
             var location = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
             location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             location.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
@@ -178,11 +181,11 @@ public partial class Form1
             folderTextBox.Margin = new Padding(0, 4, 4, 4);
             location.Controls.Add(folderTextBox, 0, 0);
             location.Controls.Add(browseFolderButton, 1, 0);
-            settingsLayout.Controls.Add(location, 0, 10);
-            AddWorkspaceControl(settingsLayout, timingTitle, 0, 11);
-            AddWorkspaceControl(settingsLayout, timingLayout, 0, 12);
+            settingsLayout.Controls.Add(location, 0, 11);
+            AddWorkspaceControl(settingsLayout, timingTitle, 0, 12);
+            AddWorkspaceControl(settingsLayout, timingLayout, 0, 13);
             int tab = 0;
-            foreach (var group in new Control[] { teamNamesLayout, match, captureLayout, voiceSourceInput, location, timingLayout })
+            foreach (var group in new Control[] { teamNamesLayout, match, perspective, captureLayout, voiceSourceInput, location, timingLayout })
                 group.TabIndex = tab++;
         }
         finally { settingsLayout.ResumeLayout(true); }
@@ -198,7 +201,9 @@ public partial class Form1
             startingSession ? "Cancel connection" : currentSessionData != null && !recordingSession ? "Retry save" : "Disable auto-recording";
         recordingAutomationHint!.Text = recordingSession
             ? "Auto-recording is on. Each game saves when it ends."
-            : "Enable once per session. Recording starts when each game begins.";
+            : recordingPerspective.SelectedIndex == 1
+                ? "Recording starts when the spectator window opens, with or without stream delay."
+                : "Enable once per session. Recording starts when each game begins.";
         bool active = startingSession || recordingSession || stoppingSession || savingSession || currentSessionData != null;
         startRecordingButton.Visible = !active;
         stopRecordingButton.Visible = active;
@@ -376,13 +381,15 @@ public partial class Form1
         if (copyGameDataMenuItem is null) return;
         var selected = GetSelectedRecording();
         bool hasStats = selected != null && !deletingRecording && File.Exists(selected.Name + "_ParsedPostGameData.json");
-        copyGameDataMenuItem.Enabled = hasStats && !copyingGameData;
+        bool canCopy = hasStats && !copyingGameData && !sharingScorecard;
+        copyGameDataMenuItem.Enabled = canCopy;
+        if (shareScorecardMenuItem != null) shareScorecardMenuItem.Enabled = canCopy;
         if (exportReportMenuItem != null) exportReportMenuItem.Enabled = hasStats && !exportingReport;
     }
 
     private async Task CopySelectedGameDataAsync()
     {
-        if (copyingGameData || deletingRecording || GetSelectedRecording() is not { } selected) return;
+        if (copyingGameData || sharingScorecard || deletingRecording || GetSelectedRecording() is not { } selected) return;
         string path = selected.Name, root = folderTextBox.Text.Trim();
         using var cts = new CancellationTokenSource();
         gameCopyCts = cts;
@@ -486,6 +493,7 @@ public partial class Form1
 
     private static void StyleSectionButton(DarkButton button, bool selected)
     {
+        button.SectionTab = true;
         button.NavigationSelected = selected;
         button.FlatAppearance.BorderSize = 1;
         button.BackColor = selected ? AppTheme.Selection : AppTheme.Surface;
@@ -496,7 +504,7 @@ public partial class Form1
     {
         var layout = new FlowLayoutPanel
         { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, AutoSize = false };
-        var buttons = items.Select(item => (Button: WorkspaceButton(item.Text, Math.Max(82, item.Text.Length * 8 + 24)), item.Page)).ToArray();
+        var buttons = items.Select(item => (Button: WorkspaceButton(item.Text, Math.Max(82, item.Text.Length * 8 + 22)), item.Page)).ToArray();
         void Update()
         {
             var selected = tabs.SelectedTab ?? (tabs.TabPages.Count > 0 ? tabs.TabPages[0] : null);

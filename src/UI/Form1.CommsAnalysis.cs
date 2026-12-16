@@ -40,6 +40,15 @@ public partial class Form1
         commsAnalysisPlayers = NewCommsAnalysisGrid("Speaking time and callout counts by role");
         AddCommsColumns(commsAnalysisPlayers, ("Player", 140), ("Speech", 68), ("Comms share", 85), ("Fight speech", 85),
             ("Fight comms share", 110), ("Enemy callouts", 115), ("Tracking", 80), ("Objective calls", 108), ("Roam calls", 96));
+        commsAnalysisPlayers.Columns[0].Frozen = true;
+        commsAnalysisPlayers.Columns[4].DividerWidth = 2;
+        for (int i = 1; i < commsAnalysisPlayers.Columns.Count; i++)
+        {
+            var column = commsAnalysisPlayers.Columns[i];
+            column.DefaultCellStyle.Alignment = column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
+            if (i >= 5) column.DefaultCellStyle.ForeColor = column.DefaultCellStyle.SelectionForeColor = AppTheme.Accent;
+            ConfigureFillColumn(column, ThemeDrawing.Px(commsAnalysisPlayers, i is 1 or 3 ? 70 : i == 4 ? 96 : 81));
+        }
         commsAnalysisPlayers.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
         string[] countRules = [CommsAnalysis.EnemyCountingRule, CommsAnalysis.JungleCountingRule, CommsAnalysis.ObjectiveCountingRule, CommsAnalysis.RoamCountingRule];
         for (int i = 0; i < countRules.Length; i++) commsAnalysisPlayers.Columns[i + 5].ToolTipText = countRules[i];
@@ -57,6 +66,10 @@ public partial class Form1
         };
         commsAnalysisCalls = NewCommsAnalysisGrid("Detected callouts; double-click a row to open its video timestamp");
         AddCommsColumns(commsAnalysisCalls, ("Time", 95), ("Speaker", 88), ("About", 100), ("Callout type", 180), ("Callout details", 200), ("Transcript", 300));
+        commsAnalysisCalls.Columns[0].Frozen = true;
+        commsAnalysisCalls.Columns[5].MinimumWidth = 200;
+        commsAnalysisCalls.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        commsAnalysisCalls.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders;
         commsAnalysisCalls.Columns[5].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         commsAnalysisCalls.CellDoubleClick += (_, e) => SeekToCommsFinding(commsAnalysisCalls, e.RowIndex);
         var callLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
@@ -176,7 +189,6 @@ public partial class Form1
             if (cts.IsCancellationRequested || IsDisposed || Disposing || commsAnalysisGame != path ||
                 !ReferenceEquals(transcript, commsAnalysisTranscript)) return;
             commsAnalysisReport = result;
-            videoReview?.SetPreparation(path, result.Preparation);
             RenderCommsAnalysis();
             videoReview?.SetCalls(path, VideoCallTimeline.Build(result.Findings, roles,
                 displayedShareChampions, VideoPortrait), result.Outlook is { } outlook ? VideoCommsTone.FromReport(outlook) : null);
@@ -285,4 +297,21 @@ public partial class Form1
     private static string CommsRoleName(string role) => role switch { "adc" => "ADC", "unknown" => "Unassigned", "overlap" => "Overlap", _ => char.ToUpperInvariant(role[0]) + role[1..] };
     private static string CommsPercent(double? value) => value.HasValue ? $"{value:F1}%" : "—";
     private static string CommsTime(double? seconds) => seconds is double s && double.IsFinite(s) && s >= 0 ? $"{(int)(s / 60):00}:{s % 60:00.0}" : "—";
+
+    private IReadOnlyDictionary<string, string> displayedShareChampions = new Dictionary<string, string>();
+
+    private void ClearCommsShares()
+    {
+        ResetCommsAnalysis();
+        displayedShareChampions = new Dictionary<string, string>();
+    }
+
+    private void UpdateCommsShares(TranscriptionResult? transcript, IReadOnlyDictionary<string, string>? roles,
+        IReadOnlyDictionary<string, string> champions, CommsAnalysisReport? report = null)
+    {
+        ClearCommsShares();
+        if (transcript is null) return;
+        displayedShareChampions = new Dictionary<string, string>(champions);
+        SetCommsAnalysisInput(transcript, roles, report);
+    }
 }

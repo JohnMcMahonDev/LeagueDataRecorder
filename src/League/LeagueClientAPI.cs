@@ -6,6 +6,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
+using League_Data_Recorder;
+using Newtonsoft.Json.Linq;
 
 namespace LeagueTelemetry;
 
@@ -257,8 +259,17 @@ public class LeagueClientApi
 
                 string iconUrl =
                     $"{DataDragonBaseUrl}/cdn/{version}/img/champion/{Uri.EscapeDataString(iconFileName)}";
-                byte[] iconBytes = await DataDragonClient.GetByteArrayAsync(iconUrl, token);
-                await WriteCacheFileAsync(iconPath, iconBytes, token);
+                try
+                {
+                    byte[] iconBytes = await DataDragonClient.GetByteArrayAsync(iconUrl, token);
+                    await WriteCacheFileAsync(iconPath, iconBytes, token);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested &&
+                    ex is HttpRequestException or OperationCanceledException)
+                {
+                    // A single unavailable portrait should not cancel the rest of the grid.
+                    Debug.WriteLine($"Portrait unavailable for {iconFileName}. {ex.Message}");
+                }
             }
         );
 
@@ -574,6 +585,23 @@ public class LeagueClientApi
         }
     }
 
+    internal Task<string?> GetSpectatorEndOfGameAsync(CancellationToken token) =>
+        GetOptionalMatchJsonAsync("/lol-end-of-game/v1/eog-stats-block", token, null);
+
+    internal async Task<long?> GetSpectatedGameIdAsync(CancellationToken token)
+    {
+        var gameflowTask = GetOptionalMatchJsonAsync("/lol-gameflow/v1/session", token, null);
+        var spectateTask = GetOptionalMatchJsonAsync("/lol-gameflow/v1/spectate", token, null);
+        await Task.WhenAll(gameflowTask, spectateTask).ConfigureAwait(false);
+        var spectate = SpectatorCapture.Json(await spectateTask.ConfigureAwait(false));
+        if (SpectatorCapture.MatchId(spectate) is long id) return id;
+        var session = SpectatorCapture.Json(await gameflowTask.ConfigureAwait(false));
+        if (session?.Value<string>("phase") is "Spectating" or "GameStart" or "InProgress" or "Reconnect" &&
+            SpectatorCapture.MatchId(session) is long sessionId) return sessionId;
+        var gameflowSpectate = await GetOptionalMatchJsonAsync("/lol-gameflow/v1/spectate", token, null).ConfigureAwait(false);
+        return SpectatorCapture.MatchId(SpectatorCapture.Json(gameflowSpectate));
+    }
+
     public Task<string?> GetMatchTimelineAsync(long gameId, CancellationToken token = default, Action<string>? log = null) =>
         GetOptionalMatchJsonAsync($"/lol-match-history/v1/game-timelines/{gameId}", token, log);
 
@@ -807,18 +835,46 @@ public class LeagueApi
         };
     }
 
-    public async Task<string?> GetAllGameDataAsync()
+    public Task<string?> GetAllGameDataAsync(CancellationToken token = default) => GetGameClientJsonAsync("/liveclientdata/allgamedata", token);
+    public Task<string?> GetPlaybackAsync(CancellationToken token = default) => GetGameClientJsonAsync("/replay/playback", token);
+
+    internal async Task<JObject?> GetSpectatorFrameAsync(CancellationToken token)
     {
-        try
+        var frame = SpectatorCapture.Json(await GetAllGameDataAsync(token).ConfigureAwait(false));
+        bool haveClock = SpectatorCapture.GameTime(frame).HasValue;
+        bool havePlayers = frame?["allPlayers"] is JArray { Count: > 0 };
+        bool haveEvents = (frame?["events"] as JObject)?["Events"] is JArray;
+        if (haveClock && havePlayers && haveEvents) return frame;
+
+        Task<string?> ReadMissing(bool available, string route) =>
+            available ? Task.FromResult<string?>(null) : GetGameClientJsonAsync(route, token);
+        var stats = ReadMissing(haveClock, "/liveclientdata/gamestats");
+        var players = ReadMissing(havePlayers, "/liveclientdata/playerlist");
+        var events = ReadMissing(haveEvents, "/liveclientdata/eventdata");
+        await Task.WhenAll(stats, players, events).ConfigureAwait(false);
+
+        frame ??= new JObject();
+        if (SpectatorCapture.Json(await stats.ConfigureAwait(false)) is { } gameStats) frame["gameData"] = gameStats;
+        if (SpectatorCapture.Json(await events.ConfigureAwait(false)) is { } gameEvents) frame["events"] = gameEvents;
+        if (await players.ConfigureAwait(false) is { } roster)
         {
-            return await _client.GetStringAsync("/liveclientdata/allgamedata");
+            try { frame["allPlayers"] = JArray.Parse(roster); }
+            catch (Newtonsoft.Json.JsonException) { }
         }
-        catch (Exception ex)
+        return frame.Count > 0 ? frame : null;
+    }
+
+    private async Task<string?> GetGameClientJsonAsync(string path, CancellationToken token)
+    {
+        try { return await _client.GetStringAsync(path, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
-            Debug.WriteLine(ex.ToString());
+            Debug.WriteLine(ex);
             return null;
         }
     }
+
 }
 
 #endregion

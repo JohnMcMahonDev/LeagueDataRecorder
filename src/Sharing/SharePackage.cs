@@ -70,7 +70,7 @@ internal static class SharePackage
     internal static ShareContents AvailableContents(string? folder)
     {
         if (folder is null || !Directory.Exists(folder)) return ShareContents.None;
-        var match = Regex.Match(Path.GetFileName(folder), @"^Game_(\d+)_");
+        var match = Regex.Match(Path.GetFileName(folder), @"^Game_(-?\d+)_");
         if (!match.Success) return ShareContents.None;
 
         var available = HasGameData(Path.Combine(folder, "Game_" + match.Groups[1].Value))
@@ -87,7 +87,7 @@ internal static class SharePackage
     internal static async Task<(int Version, string Hash, long Bytes)> CreateAsync(string gameFolder, string destination,
         ShareContents contents, IProgress<string>? progress, CancellationToken ct)
     {
-        var match = Regex.Match(Path.GetFileName(gameFolder), @"^Game_(\d+)_");
+        var match = Regex.Match(Path.GetFileName(gameFolder), @"^Game_(-?\d+)_");
         if (!match.Success) throw new InvalidDataException("Select a saved game from history.");
         string id = match.Groups[1].Value;
         if (contents == ShareContents.None || (AvailableContents(gameFolder) & contents) != contents)
@@ -197,8 +197,8 @@ internal static class SharePackage
         if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(link.ManifestHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The game manifest does not match the share link.");
         var manifest = JsonSerializer.Deserialize<ShareManifest>(bytes, GameShareLink.Json);
-        if (manifest is null || manifest.Version is not (1 or 2) || manifest.Version != link.Version || !Regex.IsMatch(manifest.GameId ?? "", "^[0-9]{1,19}$") ||
-            !long.TryParse(manifest.GameId, out long gameId) || gameId <= 0 || manifest.Files is null || manifest.Files.Length is < 1 or > 10000)
+        if (manifest is null || manifest.Version is not (1 or 2) || manifest.Version != link.Version || !Regex.IsMatch(manifest.GameId ?? "", "^-?[0-9]{1,19}$") ||
+            !long.TryParse(manifest.GameId, out long gameId) || gameId == 0 || manifest.Files is null || manifest.Files.Length is < 1 or > 10000)
             throw new InvalidDataException("Invalid game manifest.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase); long total = 0;
         foreach (var file in manifest.Files)

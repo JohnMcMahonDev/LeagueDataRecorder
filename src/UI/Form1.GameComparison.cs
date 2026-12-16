@@ -7,6 +7,7 @@ public partial class Form1
     private TabPage analysisComparisonPage = null!;
     private ComboBox comparisonCurrent = null!, comparisonPrevious = null!, comparisonScope = null!;
     private DarkTranscriptGrid comparisonGrid = null!;
+    private readonly ComboBox comparisonGroup = AnalysisCombo("Comparison metric group");
     private Label comparisonHint = null!;
     private bool updatingComparison;
     private sealed record TeamAverageChoice
@@ -21,17 +22,17 @@ public partial class Form1
         var sides = games.Select(g => g.IsPlayerTeam).Distinct().ToArray();
         return sides.Length != 1 ? "Mixed sides" : sides[0] == true ? "Ally" : sides[0] == false ? "Enemy" : "Unknown side";
     }
-    private void ConfigureTeamChoiceColors()
+    private static void ConfigureTeamChoiceColors(ComboBox teamCombo)
     {
-        analysisTeamCombo.DrawItem += (_, e) =>
+        teamCombo.DrawItem += (_, e) =>
         {
-            if (e.Index < 0 || analysisTeamCombo.Items[e.Index] is not AnalysisChoice choice) return;
+            if (e.Index < 0 || teamCombo.Items[e.Index] is not AnalysisChoice choice) return;
             Color color = choice.Side == "Ally" ? AppTheme.Success : choice.Side == "Enemy" ? AppTheme.Error : AppTheme.Muted;
-            using var brush = new SolidBrush((e.State & DrawItemState.Selected) != 0 ? AppTheme.Selection : analysisTeamCombo.BackColor);
+            using var brush = new SolidBrush((e.State & DrawItemState.Selected) != 0 ? AppTheme.Selection : teamCombo.BackColor);
             e.Graphics.FillRectangle(brush, e.Bounds);
             var rect = Rectangle.Inflate(e.Bounds, -7, 0);
             string label = choice.Name + (choice.Side.Length > 0 ? " · " + choice.Side : "");
-            TextRenderer.DrawText(e.Graphics, label, e.Font ?? analysisTeamCombo.Font, rect, color,
+            TextRenderer.DrawText(e.Graphics, label, e.Font ?? teamCombo.Font, rect, color,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
     }
@@ -50,9 +51,10 @@ public partial class Form1
         layout.Controls.Add(AnalysisLabel("Compare against"), 0, 0);
         layout.Controls.Add(AnalysisLabel("Current game"), 1, 0);
         layout.Controls.Add(comparisonPrevious, 0, 1); layout.Controls.Add(comparisonCurrent, 1, 1);
-        var options = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
-        options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+        var options = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 162));
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 216));
         options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         comparisonScope = AnalysisCombo("Compare stats for", emphasized: true);
         comparisonScope.Items.AddRange(new[] { "Team" }.Concat(LaneMatchups.Roles).Append("All stats").ToArray());
@@ -61,14 +63,21 @@ public partial class Form1
         comparisonHint.AutoEllipsis = true;
         options.Controls.Add(AnalysisLabel("Compare role", true), 0, 0);
         options.Controls.Add(comparisonScope, 1, 0);
-        options.Controls.Add(comparisonHint, 2, 0);
+        comparisonGroup.Items.AddRange(StatBrowser.ComparisonGroups);
+        comparisonGroup.SelectedIndex = 0;
+        comparisonGroup.Enabled = false;
+        options.Controls.Add(comparisonGroup, 2, 0);
+        options.Controls.Add(comparisonHint, 3, 0);
         layout.Controls.Add(options, 0, 2); layout.SetColumnSpan(options, 2);
         comparisonGrid = AnalysisGrid("Individual game comparison");
+        comparisonGrid.RowTemplate.MinimumHeight = ThemeDrawing.Px(comparisonGrid, 42);
+        comparisonGrid.CellPainting += PaintAnalysisIcon;
         layout.Controls.Add(comparisonGrid, 0, 3); layout.SetColumnSpan(comparisonGrid, 2);
         analysisComparisonPage.Controls.Add(layout);
         comparisonCurrent.SelectedIndexChanged += (_, _) => RenderGameComparison();
         comparisonPrevious.SelectedIndexChanged += (_, _) => RenderGameComparison();
         comparisonScope.SelectedIndexChanged += (_, _) => RenderGameComparison();
+        comparisonGroup.SelectedIndexChanged += (_, _) => RenderGameComparison();
     }
     private void UpdateGameComparisonChoices()
     {
@@ -102,31 +111,37 @@ public partial class Form1
         bool average = comparisonPrevious.SelectedItem is TeamAverageChoice;
         var baseline = average && current is not null ? GameAnalysis.ComparisonAverageGames(analysisFilteredGames, current)
             : previous is null ? [] : new List<AnalysisTeamGame> { previous };
-        comparisonHint.Text = average ? $"Change vs. average of {baseline.Count} other games" : "Change vs. previous game";
+        comparisonHint.Text = average ? $"Change vs. average of {baseline.Count} other games" :
+            current != null && current.GameId == previous?.GameId ? "Both selectors show the same game." : "Change = current game minus baseline";
         historyToolTip.SetToolTip(comparisonHint, "Positive lane differences favor the selected team. A dash indicates missing data.");
         string scope = comparisonScope.Text;
         bool showAll = scope == "All stats";
+        comparisonGroup.Enabled = scope != "Team";
+        if (!comparisonGroup.Enabled && comparisonGroup.SelectedIndex != 0)
+        {
+            comparisonGroup.SelectedIndex = 0;
+            return;
+        }
+        int group = comparisonGroup.SelectedIndex;
         var table = new DataTable();
         foreach (string name in new[] { "Scope", "Metric", "Baseline", "Current", "Change" }) table.Columns.Add(name);
-        string Format(double? n, bool percent) => n is double value ? value.ToString(percent ? "P1" : "0.0") : "—";
+        string Format(double? n, bool percent) => n is double value ? value.ToString(percent ? "P1" : "0.0#") : "—";
         void Row(string section, string metric, double? a, double? b, bool percent = false)
         {
             if (!showAll && section != scope) return;
+            if (group > 0 && StatBrowser.ComparisonGroup(metric) != group) return;
             string delta = a.HasValue && b.HasValue ? percent ? $"{(b - a) * 100:+0.0;-0.0;0.0} pp"
-                : $"{b - a:+0.0;-0.0;0.0}" : "—";
+                : $"{b - a:+0.0#;-0.0#;0.0}" : "—";
             table.Rows.Add(section, metric, Format(a, percent), Format(b, percent), delta);
         }
         double? Team(AnalysisTeamGame? g, Func<AnalysisPlayerGame, double?> stat) => g is null || g.Players.Any(p => !stat(p).HasValue)
             ? null : g.Players.Sum(p => stat(p));
-        double? Prep(AnalysisTeamGame? g) => g is null ? null : GameAnalysis.Average(g.Preparation.Windows.Select(w => w.LeadSeconds));
         double? Base(Func<AnalysisTeamGame, double?> stat) => GameAnalysis.Average(baseline.Select(stat));
         Row("Team", "Duration (min)", Base(g => g.Minutes), current?.Minutes);
         Row("Team", "Kills", Base(g => Team(g, p => p.Kills)), Team(current, p => p.Kills));
         Row("Team", "Deaths", Base(g => Team(g, p => p.Deaths)), Team(current, p => p.Deaths));
         Row("Team", "Gold", Base(g => Team(g, p => p.Gold)), Team(current, p => p.Gold));
         Row("Team", "Gold Δ @15", Base(g => g.Moments.Gold15), current?.Moments.Gold15);
-        Row("Team", "Prep lead time (s)",
-            GameAnalysis.Average(baseline.SelectMany(g => g.Preparation.Windows).Select(w => w.LeadSeconds)), Prep(current));
         Row("Team", "Outlook", Base(g => g.Outlook), current?.Outlook);
         foreach (string role in LaneMatchups.Roles)
         {
@@ -145,7 +160,7 @@ public partial class Form1
             {
                 ("KP %", r => r.KillParticipation, true), ("Kills", r => r.Kills, false),
                 ("Deaths", r => r.Deaths, false), ("Assists", r => r.Assists, false), ("KDA", r => r.Kda, false),
-                ("Damage / gold", r => r.DamagePerGold, false), ("Gank deaths", r => r.GankDeaths, false), ("Picked off", r => r.Picks, false),
+                ("Damage / gold", r => r.DamagePerGold, false), ("Gank / roam deaths", r => r.GankDeaths, false), ("Picked off", r => r.Picks, false),
                 ("Solo deaths", r => r.SoloDeaths, false),
                 ("CS/min", r => r.CsPerMinute, false), ("Damage/min", r => r.DamagePerMinute, false),
                 ("Taken/min", r => r.TakenPerMinute, false), ("Gold/min", r => r.GoldPerMinute, false),
@@ -157,16 +172,38 @@ public partial class Form1
                 ("Summoner spell calls", r => r.SummonerCallouts, false), ("Ultimate calls", r => r.UltimateCallouts, false),
                 ("Fight comms share", r => r.FightCommsShare, true)
             }) Row(role, metric.Name, a is null ? null : metric.Value(a), b is null ? null : metric.Value(b), metric.Percent);
+            foreach (var column in PlayerMoments.Columns.Where(c => !c.Key.EndsWith("WinRate", StringComparison.Ordinal)))
+            {
+                double? Read(AnalysisStatRow? row) => row?.Context.GetValueOrDefault(column.Key)?.Value;
+                double? previousValue = Read(a), currentValue = Read(b);
+                if (previousValue == null && currentValue == null) continue;
+                string label = column.Key.StartsWith("Voice") ? "Comms · " + column.Title :
+                    column.Key.StartsWith("To") ? "Visits made · " + column.Title : column.Title;
+                Row(role, label, previousValue, currentValue, column.Format == "P1");
+            }
         }
         comparisonGrid.DataSource = table;
-        comparisonGrid.Columns["Baseline"]!.HeaderText = average ? "Team average" : "Previous";
-        comparisonGrid.Columns["Scope"]!.Width = 84;
+        comparisonGrid.Columns["Current"]!.DefaultCellStyle.ForeColor = AppTheme.Accent;
+        comparisonGrid.Columns["Current"]!.DefaultCellStyle.SelectionForeColor = AppTheme.Accent;
+        comparisonGrid.Columns["Baseline"]!.DefaultCellStyle.ForeColor = AppTheme.Muted;
+        foreach (DataGridViewRow row in comparisonGrid.Rows)
+            if (row.Cells["Metric"].Value as string == "Player / champion")
+            {
+                row.DefaultCellStyle.BackColor = AppTheme.Raised;
+                row.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+                row.Cells["Metric"].Style.ForeColor = AppTheme.Highlight;
+            }
+        comparisonGrid.Columns["Baseline"]!.HeaderText = average ? "Team average" : "Baseline";
+        comparisonGrid.Columns["Scope"]!.Width = ThemeDrawing.Px(comparisonGrid, 110);
+        comparisonGrid.Columns["Scope"]!.DefaultCellStyle.Padding = new Padding(ThemeDrawing.Px(comparisonGrid, 34), 0, 0, 0);
         comparisonGrid.Columns["Scope"]!.Visible = showAll;
-        ConfigureFillColumn(comparisonGrid.Columns["Metric"]!, 196);
+        comparisonGrid.Columns["Metric"]!.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        comparisonGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders;
+        ConfigureFillColumn(comparisonGrid.Columns["Metric"]!, ThemeDrawing.Px(comparisonGrid, 280));
         foreach (string c in new[] { "Baseline", "Current", "Change" })
         {
             var column = comparisonGrid.Columns[c]!;
-            ConfigureFillColumn(column, 102);
+            ConfigureFillColumn(column, ThemeDrawing.Px(comparisonGrid, 122));
             column.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
             column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
         }

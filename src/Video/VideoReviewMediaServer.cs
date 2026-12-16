@@ -122,8 +122,13 @@ internal sealed class VideoReviewMediaServer : IDisposable
                 { await HeadersAsync(stream, 404, "Not Found", 0, null, null, token); return; }
                 string mime = asset.EndsWith(".html", StringComparison.Ordinal) ? "text/html; charset=utf-8" :
                     asset.EndsWith(".css", StringComparison.Ordinal) ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8";
-                await HeadersAsync(stream, 200, "OK", content.Length, mime, null, token);
-                if (!head) await content.CopyToAsync(stream, token).ConfigureAwait(false);
+                var prefix = asset == "player.js" ? ReportIcons.PlayerScript : Array.Empty<byte>();
+                await HeadersAsync(stream, 200, "OK", content.Length + prefix.Length, mime, null, token);
+                if (!head)
+                {
+                    if (prefix.Length > 0) await stream.WriteAsync(prefix, token).ConfigureAwait(false);
+                    await content.CopyToAsync(stream, token).ConfigureAwait(false);
+                }
                 return;
             }
 

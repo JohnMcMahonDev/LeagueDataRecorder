@@ -5,13 +5,19 @@ using System.Runtime.InteropServices;
 
 namespace League_Data_Recorder;
 
-// These controls keep their standard WinForms input, accessibility and designer
-// behavior. Only their presentation changes; no extra UI package is needed.
 public sealed class DarkButton : Button
 {
     private bool hovered;
     private bool pressed;
     private bool navigationSelected;
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal PageIcon Glyph { get; set; }
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool SectionTab { get; set; }
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool MainTab { get; set; }
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool SideTab { get; set; }
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool NavigationSelected
@@ -64,6 +70,36 @@ public sealed class DarkButton : Button
     {
         if (Width < 2 || Height < 2) return;
         e.Graphics.Clear(Parent?.BackColor ?? AppTheme.Background);
+        if (MainTab || SectionTab || SideTab)
+        {
+            Color bg = Parent?.BackColor ?? AppTheme.Surface;
+            Color ink = navigationSelected ? (MainTab ? AppTheme.Highlight : AppTheme.Accent) :
+                hovered || Focused ? AppTheme.Text : AppTheme.Muted;
+            e.Graphics.Clear(hovered ? AppTheme.Hover : navigationSelected ?
+                SideTab ? AppTheme.Selection : AppTheme.Blend(bg, ink, 8) : bg);
+            int Px(int n) => ThemeDrawing.Px(this, n);
+            int gap = Px(SideTab ? 12 : 6), size = Px(MainTab ? 19 : 16);
+            int x = gap;
+            if (Glyph != PageIcon.None)
+            {
+                int w = TextRenderer.MeasureText(Text, Font).Width;
+                x = Math.Max(gap, (Width - size - gap - w) / 2);
+                RecorderArt.Draw(e.Graphics, Glyph, new Rectangle(x, (Height - size)/2, size, size), ink);
+                x += size + gap;
+            }
+            var text = new Rectangle(x, 0, Math.Max(0, Width - x - gap), Height);
+            TextRenderer.DrawText(e.Graphics, Text, Font, text, Enabled ? ink : AppTheme.Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
+                (SideTab || Glyph != PageIcon.None ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter));
+            if (navigationSelected)
+            {
+                using var line = new SolidBrush(ink);
+                if (SideTab) e.Graphics.FillRectangle(line, 0, 0, Px(3), Height);
+                else e.Graphics.FillRectangle(line, 0, Height-Px(3), Width, Px(3));
+            }
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -3, -3), ink, bg);
+            return;
+        }
         bool primary = BackColor.ToArgb() == AppTheme.Primary.ToArgb();
         Color fill = !Enabled ? AppTheme.Inset : pressed ? AppTheme.Selection :
             hovered ? primary ? AppTheme.PrimaryHover : AppTheme.Hover : BackColor;
@@ -90,10 +126,19 @@ public sealed class DarkButton : Button
             Math.Max(0, textBounds.Width - Padding.Horizontal), Math.Max(0, textBounds.Height - Padding.Vertical));
         var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+        if (Glyph != PageIcon.None)
+        {
+            int size = ThemeDrawing.Px(this, 16);
+            RecorderArt.Draw(e.Graphics, Glyph, new Rectangle(textBounds.Left+3, (Height-size)/2, size, size),
+                primary ? AppTheme.OnPrimary : AppTheme.Accent);
+            textBounds.X += size+3;
+            textBounds.Width = Math.Max(0, textBounds.Width-size-3);
+        }
         if (!UseMnemonic) flags |= TextFormatFlags.NoPrefix;
         else if (!ShowKeyboardCues) flags |= TextFormatFlags.HidePrefix;
         TextRenderer.DrawText(e.Graphics, Text, Font, textBounds,
-            Enabled ? primary ? Color.White : ForeColor : AppTheme.Muted, flags);
+            !Enabled ? AppTheme.Muted : pressed || hovered && !primary ? AppTheme.Text :
+                primary ? AppTheme.OnPrimary : ForeColor, flags);
     }
 }
 
@@ -358,7 +403,7 @@ internal static class ThemeDrawing
         using (var border = new Pen(isChecked && enabled ? AppTheme.PrimaryHover : AppTheme.Border))
             graphics.DrawRectangle(border, bounds);
         if (!isChecked) return;
-        using var pen = new Pen(enabled ? AppTheme.Text : AppTheme.Muted, 1.8F);
+        using var pen = new Pen(enabled ? AppTheme.OnPrimary : AppTheme.Muted, 1.8F);
         graphics.DrawLines(pen, new[]
         {
             new Point(bounds.Left + bounds.Width / 5, bounds.Top + bounds.Height / 2),

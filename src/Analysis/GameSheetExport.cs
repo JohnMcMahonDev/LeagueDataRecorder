@@ -20,13 +20,13 @@ internal static class GameSheetExport
             "Game ID", "Date", "Game type", "Team", "Opponent", "Side", "Result", "Player", "Role", "Champion",
             "Kills", "Deaths", "Assists", "KDA", "CS", "CS/min", "Damage to champions", "Damage/min",
             "Damage taken", "Damage taken/min", "Gold", "Gold/min", "Vision score", "Vision/min", "Duration (seconds)",
-            "Team Soul", "Team Baron", "Team Herald", "Team Grubs", "Team Elder", "Team Dragon",
+            "Team Soul", "Team Barons", "Team Heralds", "Team Grubs", "Team Elders", "Team elemental dragons",
             "KP %", "Gold diff @10", "CS diff @10", "XP diff @10", "Gold diff @15", "CS diff @15", "XP diff @15",
-            "Damage per gold", "Gank deaths", "Picked off", "Solo deaths", "Team gold diff @15", "First tower", "Lead before first tower",
+            "Damage per gold", "Gank / roam deaths", "Picked off", "Solo deaths", "Team gold diff @15", "First tower", "Lead before first tower", "Team gold diff @10",
         }));
         int count = 0;
         foreach (var game in games)
-        foreach (var p in game.Players.OrderBy(p => RoleIndex(p.Role)).ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var p in game.Players.OrderBy(p => GameAnalysis.RoleOrder(p.Role)).ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
         {
             var cells = new List<string>
             {
@@ -42,13 +42,12 @@ internal static class GameSheetExport
             };
             foreach (string objective in new[] { "Soul", "Baron", "Herald", "Grubs", "Elder", "Dragon" })
             {
-                bool? value = game.Objectives.GetValueOrDefault(objective);
-                cells.Add(value.HasValue ? value.Value ? "1" : "0" : "");
+                cells.Add(game.Objectives.GetValueOrDefault(objective)?.Display ?? "");
             }
             cells.AddRange(new[] { Number(p.KillParticipation * 100), Number(p.LaneAt10?.Gold), Number(p.LaneAt10?.Cs),
                 Number(p.LaneAt10?.Xp), Number(p.LaneAt15?.Gold), Number(p.LaneAt15?.Cs), Number(p.LaneAt15?.Xp),
                 Number(p.DamagePerGold), Number(p.GankDeaths), Number(p.Picks), Number(p.SoloDeaths), Number(game.Moments.Gold15),
-                game.Moments.FirstTower is bool tower ? tower ? "1" : "0" : "", Number(game.Moments.GoldBeforeFirstTower) });
+                game.Moments.FirstTower is bool tower ? tower ? "1" : "0" : "", Number(game.Moments.GoldBeforeFirstTower), Number(game.Moments.Gold10) });
             text.AppendLine(string.Join('\t', cells));
             count++;
         }
@@ -67,6 +66,4 @@ internal static class GameSheetExport
     private static string Number(double? value) => value.HasValue && double.IsFinite(value.Value)
         ? value.Value.ToString("0.###", CultureInfo.InvariantCulture) : "";
     private static double? Divide(double? value, double? denominator) => denominator > 0 ? value / denominator : null;
-    private static int RoleIndex(string role) => role switch
-    { "Top" => 0, "Jungle" => 1, "Mid" => 2, "ADC" => 3, "Support" => 4, _ => 5 };
 }

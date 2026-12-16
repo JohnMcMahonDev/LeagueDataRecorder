@@ -66,6 +66,15 @@ internal static class DraftResearch
     internal static AnalysisPlayerGame[] Allies(IEnumerable<AnalysisTeamGame> games, string team) =>
         games.Where(g => g.IsPlayerTeam == true && g.TeamKey == team).SelectMany(g => g.Players).ToArray();
 
+    internal static IReadOnlyDictionary<string, PublicPlayer> AssignRoster(IReadOnlyList<PublicPlayer> roster)
+    {
+        var placements = new Dictionary<string, PublicPlayer>(SuggestEnemyLanes(roster));
+        var remaining = roster.Where(p => !placements.Values.Contains(p)).ToArray();
+        foreach (var (role, player) in LaneMatchups.Roles.Where(r => !placements.ContainsKey(r)).Zip(remaining))
+            placements[role] = player;
+        return placements;
+    }
+
     internal static IReadOnlyDictionary<string, PublicPlayer> SuggestEnemyLanes(IReadOnlyList<PublicPlayer> roster)
     {
         var current = new Dictionary<string, PublicPlayer>();

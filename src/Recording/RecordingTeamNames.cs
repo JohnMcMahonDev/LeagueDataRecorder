@@ -17,11 +17,15 @@ internal sealed class RecordingTeamNames
     }
     internal static RecordingTeamNames ReadDisplay(string gamePath, string rootFolder, string? originalFolder = null)
     {
-        var saved = ReadOverride(gamePath);
         using var post = File.Exists(gamePath + "_ParsedPostGameData.json")
             ? ReadJson(gamePath + "_ParsedPostGameData.json") : JsonDocument.Parse("{}");
+        return ReadDisplay(gamePath, rootFolder, originalFolder, post.RootElement);
+    }
+
+    internal static RecordingTeamNames ReadDisplay(string gamePath, string rootFolder, string? originalFolder, JsonElement root)
+    {
+        var saved = ReadOverride(gamePath);
         var result = new RecordingTeamNames();
-        var root = post.RootElement;
         int local = root.TryGetProperty("localPlayer", out var p) && p.TryGetProperty("teamId", out var t) && t.TryGetInt32(out int n) ? n : 0;
         if (root.TryGetProperty("teams", out var teams) && teams.ValueKind == JsonValueKind.Array)
             foreach (var team in teams.EnumerateArray())
@@ -58,7 +62,7 @@ internal sealed class RecordingTeamNames
         result.GameType = GameTypes.Normalize(result.GameType);
         return result;
     }
-    private static JsonDocument ReadJson(string path) { using var reader = new StreamReader(path); return JsonDocument.Parse(reader.ReadToEnd()); }
+    private static JsonDocument ReadJson(string path) { using var stream = File.OpenRead(path); return JsonDocument.Parse(stream); }
     internal void Save(string gamePath, bool requireNames = true)
     {
         Ally = Clean(Ally); Enemy = Clean(Enemy); GameType = GameTypes.Normalize(GameType);

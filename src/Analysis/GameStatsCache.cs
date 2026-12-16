@@ -11,7 +11,7 @@ internal static class GameStatsCache
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path)))) + ".json"));
     internal static string Stamp(string path, (string Ally, string Enemy, string GameType) names)
     {
-        var input = new StringBuilder("stats-v3|").Append(JsonSerializer.Serialize(new[] { names.Ally, names.Enemy, names.GameType }));
+        var input = new StringBuilder("stats-v8|").Append(JsonSerializer.Serialize(new[] { names.Ally, names.Enemy, names.GameType }));
         foreach (var suffix in new[] { "_ParsedPostGameData.json", "_ParsedGameData.json", "_MatchDetails.json", "_MatchTimeline.json",
             "_DraftData.json", "_TeamNames.json", "_PostGameData.json", "_game_context.json", "_Audio_game_context.json" })
         {
@@ -30,7 +30,7 @@ internal static class GameStatsCache
             var cached = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(file));
             if (cached?.Stamp != stamp || cached.Games is not { Count: > 0 } || cached.Warnings == null ||
                 cached.Games.Any(g => g == null || g.RecordingPath != path || g.Moments == null || g.Players is not { Count: > 0 } ||
-                    g.Players.Any(p => p == null) || g.Objectives == null)) return null;
+                    g.Players.Any(p => p?.Moments == null) || g.Objectives == null || g.Moments.Fights == null || g.Moments.Control == null)) return null;
             foreach (var game in cached.Games)
                 foreach (var player in game.Players) player.Game = game;
             return cached;

@@ -62,7 +62,7 @@ internal static class TranscriptTools
     private static readonly Regex Go = new(@"\b(?:go in|go go|engage|fight (?:it|them|this)|we (?:can|should) fight|turn on|start (?:it|baron|dragon)|finish (?:it|baron|dragon)|force it|dive (?:him|her|them)|commit)\b", RegexOptions.Compiled);
     private static readonly Regex Back = new(@"\b(?:back off|back up|back back|disengage|get out|leave it|give it|stop (?:hitting|fighting)|don t (?:go|fight|engage|start|dive|force|commit)|do not (?:go|fight|engage|start|dive|force|commit)|can t fight|no no)\b", RegexOptions.Compiled);
     private static readonly Regex Challenge = new(@"\b(?:why (?:did|are|would) (?:we|you) (?:go|do|fight|engage|start|dive|force|leave|back)|i (?:told you|said) (?:to |not to )?(?:back|stop|fight|go|don t)|we shouldn t have (?:fought|gone|started|done)|that was a bad call|i disagree)\b", RegexOptions.Compiled);
-    internal static List<ReviewBookmark> Bookmarks(IEnumerable<TranscriptDisplayUtterance> rows)
+    internal static List<ReviewBookmark> Bookmarks(IEnumerable<TranscriptDisplayUtterance> rows, bool opposingOnly = false)
     {
         var result = new List<ReviewBookmark>();
         var recent = new List<(TranscriptDisplayUtterance Line, bool Push, bool Retreat)>();
@@ -71,7 +71,7 @@ internal static class TranscriptTools
             if (row.OverlappingSpeech || string.IsNullOrWhiteSpace(row.Speaker) || !double.IsFinite(row.Start)) continue;
             recent.RemoveAll(r => r.Line.End < row.Start - 7 || r.Line.Start < row.Start - 12);
             string text = Normalize(row.Text);
-            bool back = Back.IsMatch(text), go = !back && Go.IsMatch(text), objection = Challenge.IsMatch(text);
+            bool back = Back.IsMatch(text), go = !back && Go.IsMatch(text), objection = !opposingOnly && Challenge.IsMatch(text);
             var previous = recent.LastOrDefault(r => r.Line.Speaker != row.Speaker &&
                 (go && r.Retreat || back && r.Push || objection && (r.Push || r.Retreat)));
             if (previous.Line != null && (result.Count == 0 || row.Start - result[^1].Start > 18))

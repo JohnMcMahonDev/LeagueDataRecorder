@@ -22,7 +22,7 @@ internal static class PreferenceFiles
     internal static string PathFor(string filename) => Path.Combine(filename switch
     {
         "app-settings.json" or "transcription-settings.json" or "transcription-device.json" or
-        "storage.json" or "opgg-region.json" or "player-settings.json" or "game-shares.json" => SettingsRoot,
+        "storage.json" or "opgg-region.json" or "player-settings.json" or "game-shares.json" or "development-targets.json" => SettingsRoot,
         _ => Root
     }, filename);
     internal static T Load<T>(string filename) where T : new() => File.Exists(PathFor(filename))
@@ -43,6 +43,9 @@ internal static class PreferenceFiles
 
 internal sealed class AppPreferences
 {
+    public string ColorScheme { get; set; } = "Night court";
+    public bool CompactTables { get; set; }
+    public bool ShowDataBars { get; set; } = true;
     public string RecordingsFolder { get; set; } = "";
     public string AllyTeam { get; set; } = "Allies";
     public string EnemyTeam { get; set; } = "Enemies";
@@ -67,11 +70,11 @@ internal sealed class VideoPlayerPreferences
     public int PreviewCommsVersion { get; set; }
     public int TimelineFeaturesVersion { get; set; }
     public bool TimelinesVisible { get; set; }
-    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook", "review"];
+    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"];
     internal void Validate()
     {
         if (TimelineFeaturesVersion < 1)
-            Timelines = (Timelines ?? []).Concat(new[] { "preparation", "lanes" }).Distinct().ToArray();
+            Timelines = (Timelines ?? []).Concat(new[] { "lanes" }).Distinct().ToArray();
         if (TimelineFeaturesVersion < 2)
             Timelines = (Timelines ?? []).Append("review").Distinct().ToArray();
         TimelineFeaturesVersion = 2;
@@ -80,9 +83,9 @@ internal sealed class VideoPlayerPreferences
         PreviewCommsVersion = 1;
         if (!new[] { .5, .75, 1, 1.25, 1.5, 2 }.Contains(Rate)) Rate = 1;
         Volume = double.IsFinite(Volume) ? Math.Clamp(Volume, 0, 1) : .8;
-        Timelines = (Timelines ?? ["fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook", "review"])
+        Timelines = (Timelines ?? ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"])
             .Select(t => t == "valence" ? "outlook" : t)
-            .Where(t => new[] { "fights", "calls", "objectives", "preparation", "gold", "lanes", "outlook", "review" }.Contains(t)).Distinct().ToArray();
+            .Where(t => new[] { "fights", "calls", "objectives", "gold", "lanes", "outlook", "review" }.Contains(t)).Distinct().ToArray();
     }
 }
 

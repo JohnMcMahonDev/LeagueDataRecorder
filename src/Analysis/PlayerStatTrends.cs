@@ -18,9 +18,16 @@ internal static class PlayerStatTrends
         new("vision", "Vision/min", p => Rate(p.Vision, p.Game.Minutes)),
         new("taken", "Damage taken/min", p => Rate(p.DamageTaken, p.Game.Minutes)),
         new("dmgGold", "Damage / gold", p => p.DamagePerGold),
-        new("gankDeaths", "Gank deaths", p => p.GankDeaths),
+        new("gankDeaths", "Gank / roam deaths", p => p.GankDeaths),
         new("picks", "Picked off", p => p.Picks),
         new("soloDeaths", "Solo deaths", p => p.SoloDeaths),
+        new("share15", "Gold share at 15", p => p.Moments.Share15, true),
+        new("shareEnd", "Final gold share", p => p.Moments.ShareEnd, true),
+        new("bank", "Unspent before death", p => p.Moments.Bank.Value),
+        new("pressure", "Team Δ after death", p => p.Moments.Pressure.Value),
+        new("wonLane", "Lane Δ · their death", p => p.Moments.LaneWon.Value),
+        new("lostLane", "Lane Δ · own death", p => p.Moments.LaneLost.Value),
+        .. PlayerMoments.VisitColumns.Select(c => new StatTrendMetric(c.Key, c.Title, p => p.Moments.Visits.GetValueOrDefault(c.Key))),
     ];
 
     internal static IReadOnlyList<StatTrendPoint> Build(IEnumerable<AnalysisPlayerGame> source, StatTrendMetric metric, int window, int? lastGames = null)

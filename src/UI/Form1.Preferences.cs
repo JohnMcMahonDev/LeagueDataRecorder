@@ -41,6 +41,12 @@ public partial class Form1
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         { AppendToLog("Could not restore saved preferences: " + ex.Message); }
+        int scheme = WorkspaceStyle.Resolve(saved.ColorScheme);
+        compactTables.Checked = saved.CompactTables;
+        dataBars.Checked = saved.ShowDataBars;
+        AppTheme.SetScheme(this, scheme, initial: true);
+        ApplyTableStyle();
+        RefreshThemeAssets();
         folderTextBox.Text = string.IsNullOrWhiteSpace(saved.RecordingsFolder)
             ? PreferenceFiles.PathFor("Game data") : saved.RecordingsFolder;
         if (string.IsNullOrWhiteSpace(saved.RecordingsFolder) || Directory.Exists(folderTextBox.Text))
@@ -89,9 +95,22 @@ public partial class Form1
         videoDiagnosticsInput.CheckedChanged += Changed;
         videoHardwarePlaybackInput.CheckedChanged += Changed;
         videoPauseBackgroundInput.CheckedChanged += Changed;
+        compactTables.CheckedChanged += (_, _) => { ApplyTableStyle(); Changed(null, EventArgs.Empty); };
+        dataBars.CheckedChanged += (_, _) => { ApplyTableStyle(); Changed(null, EventArgs.Empty); };
         appPreferencesLoaded = true;
         appPreferencesDirty = true;
         SaveAppPreferences();
+    }
+
+    private void RefreshThemeAssets()
+    {
+        videoReview?.ApplyAppearance();
+        recordingActionsMenu.BackColor = AppTheme.Raised;
+        recordingActionsMenu.ForeColor = AppTheme.Text;
+        foreach (ToolStripItem action in recordingActionsMenu.Items)
+            action.ForeColor = action == deleteGameMenuItem ? AppTheme.Error : AppTheme.Text;
+        foreach (var image in statIcons.Values) image?.Dispose();
+        statIcons.Clear();
     }
 
     private void SaveAppPreferences()
@@ -102,6 +121,8 @@ public partial class Form1
         {
             PreferenceFiles.Save("app-settings.json", new AppPreferences
             {
+                ColorScheme = AppTheme.Schemes[AppTheme.Scheme],
+                CompactTables = compactTables.Checked, ShowDataBars = dataBars.Checked,
                 RecordingsFolder = folderTextBox.Text, AllyTeam = allyTeamTextBox.Text, EnemyTeam = enemyTeamTextBox.Text,
                 GameType = GameTypes.Normalize(sessionGameTypeCombo.Text), RecordVideo = recordVideoCheckbox.Checked,
                 UseHardwareVideoEncoding = hardwareVideoCheckbox.Checked,

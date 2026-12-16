@@ -27,7 +27,7 @@ namespace League_Data_Recorder
             ApplicationConfiguration.Initialize();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 #pragma warning disable WFO5001 // Native dark mode is opt-in/experimental on .NET 9.
-            Application.SetColorMode(SystemColorMode.Dark);
+            Application.SetColorMode(AppTheme.StartLight() ? SystemColorMode.Classic : SystemColorMode.Dark);
 #pragma warning restore WFO5001
 
             AppDiagnostics.Record("Checking for an existing application instance");

@@ -10,6 +10,21 @@ internal static class CommsAnalysisCache
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
     private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
 
+    private static readonly JsonSerializerOptions StatsOptions = CreateStatsOptions();
+
+    private static JsonSerializerOptions CreateStatsOptions()
+    {
+        var resolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(info =>
+        {
+            if (info.Type != typeof(CommsAnalysisReport)) return;
+            for (int i = info.Properties.Count - 1; i >= 0; i--)
+                if (info.Properties[i].Name is nameof(CommsAnalysisReport.Findings) or nameof(CommsAnalysisReport.Fights)
+                    or nameof(CommsAnalysisReport.Notes)) info.Properties.RemoveAt(i);
+        });
+        return new(Options) { TypeInfoResolver = resolver };
+    }
+
     // File metadata is sufficient to detect normal edits without reading large WAVs
     // or parsing every transcript just to reopen the Analysis tab.
     private static string Stamp(string gamePath, string transcriptPath, bool calls, bool outlook)
@@ -41,7 +56,7 @@ internal static class CommsAnalysisCache
 
     internal static async Task<CommsAnalysisReport?> GetAsync(string gamePath, string transcriptPath,
         Func<Task<TranscriptionResult?>> readTranscript, bool calls, bool outlook,
-        CancellationToken token = default, bool force = false)
+        CancellationToken token = default, bool force = false, bool statsOnly = false)
     {
         var gate = Gates.GetOrAdd(Path.GetFullPath(gamePath), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(token).ConfigureAwait(false);
@@ -55,8 +70,8 @@ internal static class CommsAnalysisCache
                 {
                     try
                     {
-                        var saved = JsonSerializer.Deserialize<CommsAnalysisReport>(
-                            File.ReadAllText(gamePath + "_CommsAnalysis.json"), Options);
+                        using var input = File.OpenRead(gamePath + "_CommsAnalysis.json");
+                        var saved = JsonSerializer.Deserialize<CommsAnalysisReport>(input, statsOnly ? StatsOptions : Options);
                         if (saved is { Version: CommsAnalysisReport.CurrentVersion } && saved.InputStamp == stamp &&
                             saved.CallDetectionEnabled == calls && saved.OutlookEnabled == outlook)
                             return saved;

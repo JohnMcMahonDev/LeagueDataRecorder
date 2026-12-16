@@ -20,6 +20,8 @@ internal class SessionData
     public string allyTeam;
     public string enemyTeam;
     public string gameType = GameTypes.Unspecified;
+    public int? spectatorAllyTeam;
+    public double spectatorVoiceLeadSeconds;
 
     public SessionData(string allyTeam, string enemyTeam)
     {
@@ -120,6 +122,11 @@ internal class GameData
     public GameMediaTiming mediaTiming = new GameMediaTiming();
 
     public long? gameId;
+    public int? spectatorAllyTeam;
+
+    [JsonIgnore] internal JObject? lastSpectatorRoster;
+    [JsonIgnore] internal JObject? spectatorEndEvent;
+    [JsonIgnore] internal string? spectatorMatchDetails;
 
     [JsonIgnore] internal string? PendingAudio;
     [JsonIgnore] internal string? PendingVideo;
@@ -240,6 +247,7 @@ internal sealed class GameMediaTiming
     public bool GameTimingIsApproximate { get; set; } = true;
     public double? FirstLiveRequestHalfRoundTripSeconds { get; set; }
     public double? AudioFileStartClockSeconds { get; set; }
+    public double SpectatorVoiceLeadSeconds { get; set; }
     public double? VideoFileStartClockSeconds { get; set; }
     public bool VideoTimingIsApproximate { get; set; } = true;
     public string? VideoTimingSource { get; set; }
@@ -267,21 +275,26 @@ internal sealed class GameMediaTiming
     private double? previousGameTime;
     private double? previousSampleClock;
     private bool observedLiveEnd;
+    internal double? PreviousGameTime => previousGameTime;
 
     public void ObserveLiveFrame(string rawJson, double requestStarted, double requestFinished)
     {
-        JObject json = JObject.Parse(rawJson);
-        double? gameTime = (double?)json["gameData"]?["gameTime"];
-        if (gameTime is null || !double.IsFinite(gameTime.Value) || gameTime < 0)
-            return;
+        ObserveLiveFrame(JObject.Parse(rawJson), requestStarted, requestFinished);
+    }
 
+    internal void ObserveGameStart(double gameTime, double requestStarted, double requestFinished)
+    {
+        if (GameStartClockSeconds.HasValue || !double.IsFinite(gameTime) || gameTime < 0) return;
+        GameStartClockSeconds = (requestStarted + requestFinished) / 2.0 - gameTime;
+        FirstLiveRequestHalfRoundTripSeconds = (requestFinished - requestStarted) / 2.0;
+    }
+
+    internal void ObserveLiveFrame(JObject json, double requestStarted, double requestFinished, bool spectating = false)
+    {
+        double? gameTime = (double?)json["gameData"]?["gameTime"];
+        if (gameTime is null || !double.IsFinite(gameTime.Value) || gameTime < 0) return;
         double sampleClock = (requestStarted + requestFinished) / 2.0;
-        if (GameStartClockSeconds == null)
-        {
-            // Requires recording from the beginning, before any fast-forward/pause.
-            GameStartClockSeconds = sampleClock - gameTime.Value;
-            FirstLiveRequestHalfRoundTripSeconds = (requestFinished - requestStarted) / 2.0;
-        }
+        if (!spectating || gameTime > 0) ObserveGameStart(gameTime.Value, requestStarted, requestFinished);
 
         if (!observedLiveEnd && json["events"]?["Events"] is JArray events)
         {
@@ -290,7 +303,7 @@ internal sealed class GameMediaTiming
                 if ((string?)ev["EventName"] != "GameEnd")
                     continue;
                 double? endTime = (double?)ev["EventTime"];
-                if (endTime is not > 0 || !double.IsFinite(endTime.Value))
+                if (endTime is not > 0 || !double.IsFinite(endTime.Value) || spectating && endTime > gameTime + 0.25)
                     continue;
                 GameClockDurationSeconds = endTime;
                 double endClock = sampleClock;
@@ -316,10 +329,10 @@ internal sealed class GameMediaTiming
         previousSampleClock = sampleClock;
     }
 
-    public void MarkGameEnded(double detectedEndClockSeconds)
+    public void MarkGameEnded(double detectedEndClockSeconds, string source = "Post-game phase detection (approximate)")
     {
         if (GameEndClockSeconds == null)
-            SetEnd(detectedEndClockSeconds, "Post-game phase detection (approximate)");
+            SetEnd(detectedEndClockSeconds, source);
     }
 
     private void SetEnd(double endClock, string source)

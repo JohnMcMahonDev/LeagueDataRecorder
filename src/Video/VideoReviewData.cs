@@ -48,6 +48,67 @@ internal sealed record VideoReviewMedia(
     }
 }
 
+// A single refresh owns the parsed inputs. Malformed optional data affects only
+// its consumers, and selecting a different game never reuses a stale document.
+internal sealed class ReviewTimelineFiles : IDisposable
+{
+    private readonly Dictionary<string, JsonDocument?> documents = new();
+    private static readonly JsonSerializerOptions TimingOptions = new() { PropertyNameCaseInsensitive = true };
+    internal string Path { get; }
+    internal double? Shift { get; }
+    internal string Note { get; } = "No saved capture timing.";
+    internal JsonElement Live => Open(Path + "_ParsedGameData.json");
+    internal JsonElement Post => Open(Path + "_ParsedPostGameData.json");
+    internal JsonElement Details => Open(MatchTimelineStore.DetailsPath(Path));
+    internal JsonElement Timeline => Open(MatchTimelineStore.TimelinePath(Path)) is { ValueKind: not JsonValueKind.Undefined } timeline
+        ? timeline : MatchGoldHistory.Get(Post, "timeline");
+    internal int? Ally => VideoFightTimeline.FindAllyTeam(Post);
+
+    internal ReviewTimelineFiles(string path)
+    {
+        Path = path;
+        try
+        {
+            var source = Open(path + "_MediaTiming.json");
+            if (source.ValueKind != JsonValueKind.Object) return;
+            var timing = source.Deserialize<GameMediaTiming>(TimingOptions);
+            if (MediaTimelineOrigins.TryGameToVideoShift(timing, path, out double shift, out string note)) Shift = shift;
+            Note = note;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+        { Note = "Capture timing could not be read."; }
+    }
+    internal JsonElement Open(string file)
+    {
+        if (!documents.TryGetValue(file, out var json))
+        {
+            try
+            {
+                if (File.Exists(file))
+                {
+                    using var stream = File.OpenRead(file);
+                    json = JsonDocument.Parse(stream);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+            documents[file] = json;
+        }
+        return json?.RootElement ?? default;
+    }
+    internal LaneTimeline Lanes()
+    {
+        if (Shift is not double shift) return new([], "Lane positions need saved game/video capture timing.");
+        try { return LaneMatchups.Build(Timeline, Details, Post, Ally).OnVideoClock(shift); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or JsonException)
+        { return new([], "Lane histories could not be read: " + ex.Message); }
+    }
+    public void Dispose()
+    {
+        foreach (var document in documents.Values) document?.Dispose();
+        documents.Clear();
+    }
+}
+
 internal sealed record VideoFightCue(
     int Id, double Start, double End, double GameStart, double GameEnd, int Kills, string Participants,
     string Outcome, int? AllyKills, int? EnemyKills, string OutcomeNote, IReadOnlyList<VideoFightChampion> Champions);
@@ -59,36 +120,28 @@ internal sealed record VideoFightTimeline(IReadOnlyList<VideoFightCue> Fights, s
 {
     internal static VideoFightTimeline Read(string gamePath)
     {
+        using var files = new ReviewTimelineFiles(gamePath);
+        return Read(files);
+    }
+
+    internal static VideoFightTimeline Read(ReviewTimelineFiles files)
+    {
+        if (files.Shift is not double shift) return new([], files.Note);
         try
         {
-            string livePath = gamePath + "_ParsedGameData.json";
-            string timingPath = gamePath + "_MediaTiming.json";
-            if (!File.Exists(livePath))
-                return new([], "Fight events need saved live game data.");
-            if (!File.Exists(timingPath))
-                return new([], "Fight times are unavailable without saved capture timing.");
-
-            var timing = JsonSerializer.Deserialize<GameMediaTiming>(File.ReadAllText(timingPath),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (!MediaTimelineOrigins.TryGameToVideoShift(timing, gamePath, out double shift, out string timingNote))
-                return new([], "Fight times are unavailable: " + timingNote);
-
-            using var live = JsonDocument.Parse(File.ReadAllText(livePath));
-            if (!live.RootElement.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array ||
-                !live.RootElement.TryGetProperty("players", out var players) || players.ValueKind != JsonValueKind.Array)
+            var live = files.Live;
+            if (live.ValueKind != JsonValueKind.Object || !live.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Array ||
+                !live.TryGetProperty("players", out var players) || players.ValueKind != JsonValueKind.Array)
                 return new([], "Fight events need readable live events and player identities.");
-
-            // Game events use League's clock. They belong on the VIDEO clock,
-            // independently of voice/caption offsets and later WAV alignment.
-            using var post = ReadPostGame(gamePath);
-            int? allyTeam = FindAllyTeam(post?.RootElement ?? default);
-            var fights = CommsAnalysis.FindRecordedFights(live.RootElement, post?.RootElement ?? default)
+            string timingNote = files.Note;
+            int? allyTeam = files.Ally;
+            var fights = CommsAnalysis.FindRecordedFights(live, files.Post)
                 .Select((f, i) => BuildCue(f, i + 1, shift, allyTeam)).ToArray();
             return new(fights, fights.Length == 0 ? "No qualifying fights detected in the saved events."
                 : "Estimated from kills and assists, with at least 3 participants per team. Includes 8s before and 6s after. Capture timing is approximate; replay pauses or fast-forward can affect alignment." +
                     (timingNote.Length == 0 ? "" : " " + timingNote));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or InvalidDataException or ArgumentException)
         {
             // Unavailable event data must never prevent the recording from playing.
             return new([], "Fight events could not be loaded from the saved game data.");
@@ -119,17 +172,6 @@ internal sealed record VideoFightTimeline(IReadOnlyList<VideoFightCue> Fights, s
                     p.Team == 100 ? "blue" : p.Team == 200 ? "red" : "unknown", Kills: p.Kills, Deaths: p.Deaths)).ToArray();
         return new(id, fight.Start + shift, fight.End + shift, fight.Start, fight.End, fight.Kills,
             fight.Participants, outcome, allyKills, enemyKills, note, champions);
-    }
-
-    private static JsonDocument? ReadPostGame(string gamePath)
-    {
-        try
-        {
-            string path = gamePath + "_ParsedPostGameData.json";
-            return File.Exists(path) ? JsonDocument.Parse(File.ReadAllText(path)) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        { return null; }
     }
 
     // A side/color is not an ally identity. Only use explicit saved ownership

@@ -7,7 +7,8 @@ namespace League_Data_Recorder;
 
 internal sealed class CommsAnalysisReport
 {
-    public const int CurrentVersion = 24;
+    public const int CurrentVersion = 27;
+    public VoiceMoments Voice { get; set; } = new();
     public string InputStamp { get; set; } = "";
     public bool CallDetectionEnabled { get; set; } = true;
     public bool OutlookEnabled { get; set; } = true;
@@ -27,7 +28,6 @@ internal sealed class CommsAnalysisReport
     public List<string> Notes { get; set; } = new();
     public List<CommsAnalysisPlayer> Players { get; set; } = new();
     public List<CommsFightWindow> Fights { get; set; } = new();
-    public ObjectivePreparationReport Preparation { get; set; } = new([], "No objective preparation analysis yet.");
     public List<CommsAnalysisFinding> Findings { get; set; } = new();
 }
 
@@ -39,6 +39,7 @@ internal sealed class CommsAnalysisPlayer
     public double? Share { get; set; }
     public double? FightSeconds { get; set; }
     public double? FightShare { get; set; }
+    public Dictionary<int, Measure> ByGold { get; set; } = new();
     public int SummonerCallouts { get; set; }
     public int UltimateCallouts { get; set; }
     public int EnemySummonerCallouts { get; set; }
@@ -207,6 +208,18 @@ internal static partial class CommsAnalysis
             JungleMentions = detectCalls ? 0 : null,
         }).ToList();
 
+        if (valid.Count > 0)
+            MeasureVoice(gamePath, report, post?.RootElement ?? default, live?.RootElement ?? default,
+                valid, spans, transcript.DurationSeconds, duration);
+        if (detectCalls && valid.Count > 0)
+        {
+            var lines = TranscriptPostProcessor.GroupForDisplay(valid)
+                .Where(line => !line.OverlappingSpeech && !TranscriptPostProcessor.Unknown(line.Speaker) &&
+                    (offset == null || line.Start + offset >= 0 && (duration is not > 0 || line.Start + offset <= duration)))
+                .ToArray();
+            if (lines.Select(line => line.Speaker).Distinct().Take(2).Count() == 2)
+                report.Voice.ConflictingCalls = TranscriptTools.Bookmarks(lines, opposingOnly: true).Count;
+        }
         report.Findings = detectCalls
             ? DetectAllCallouts(transcript.Words ?? [], roles, players, catalog, offset, duration, token) : [];
         foreach (var row in report.Players)
@@ -222,8 +235,6 @@ internal static partial class CommsAnalysis
             row.RoamCalls = report.Findings.Count(f => f.Role == row.Role && f.Category == "Roam");
         }
         report.Findings = report.Findings.OrderBy(f => f.AudioSeconds).ThenBy(f => f.Category, StringComparer.Ordinal).ToList();
-        report.Preparation = detectCalls ? ObjectivePreparation.Analyze(gamePath, transcript, offset)
-            : new([], "Objective preparation detection is disabled in Settings → Analysis.");
         report.Outlook = includeOutlook ? CommsOutlook.Read(gamePath, transcript, roles)
             : CommsOutlook.Empty("Outlook inference is disabled in Settings → Analysis.");
         return report;
@@ -407,6 +418,31 @@ internal static partial class CommsAnalysis
             int? killerTeam = killer is { Team: > 0 } && (victim is null || victim.Team != killer.Team) ? killer.Team : null;
             kills.Add(new(time, participants, killerTeam, killer, victim));
         }
+        return ClusterFights(kills);
+    }
+
+    internal static List<CommsFightWindow> MatchFights(IEnumerable<(double Time, AnalysisPlayerGame Victim,
+        AnalysisPlayerGame? Killer, AnalysisPlayerGame[] Assists)> events)
+    {
+        var roster = new Dictionary<AnalysisPlayerGame, Player>();
+        Player Map(AnalysisPlayerGame p)
+        {
+            if (!roster.TryGetValue(p, out var mapped))
+                roster[p] = mapped = new Player { Name = p.Account, Champion = p.Champion, Team = p.Game.TeamId };
+            return mapped;
+        }
+        return ClusterFights(events.Select(e =>
+        {
+            var participants = e.Assists.Select(Map).ToHashSet();
+            participants.Add(Map(e.Victim));
+            if (e.Killer != null) participants.Add(Map(e.Killer));
+            return new Kill(e.Time, participants, e.Killer?.Game.TeamId,
+                e.Killer == null ? null : Map(e.Killer), Map(e.Victim));
+        }));
+    }
+
+    private static List<CommsFightWindow> ClusterFights(IEnumerable<Kill> kills)
+    {
         var windows = new List<CommsFightWindow>();
         var cluster = new List<Kill>();
         void Flush()
@@ -480,7 +516,7 @@ internal static partial class CommsAnalysis
         try { File.WriteAllText(temp, JsonSerializer.Serialize(value, JsonOptions), new UTF8Encoding(false)); File.Move(temp, path, true); }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
-    private static JsonDocument ReadJson(string path) { using var reader = new StreamReader(path); return JsonDocument.Parse(reader.ReadToEnd()); }
+    private static JsonDocument ReadJson(string path) { using var stream = File.OpenRead(path); return JsonDocument.Parse(stream); }
     private static JsonDocument? ReadOptional(string path, CommsAnalysisReport report)
     {
         try { return File.Exists(path) ? ReadJson(path) : null; }

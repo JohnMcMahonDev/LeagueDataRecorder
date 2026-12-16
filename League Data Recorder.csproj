@@ -18,6 +18,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Form1.resx" LogicalName="$(RootNamespace).Form1.resources" />
     <Compile Include="Program.cs;Form1.cs;Form1.Designer.cs;src\**\*.cs" />
+    <InternalsVisibleTo Include="LeagueRecorder.DevelopmentTests" />
   </ItemGroup>
 
   <ItemGroup>
@@ -40,6 +41,7 @@
     <EmbeddedResource Include="VideoReview\replay-audio.js" LogicalName="VideoReview.replay-audio.js" />
     <EmbeddedResource Include="VideoReview\player.html" LogicalName="VideoReview.player.html" />
     <EmbeddedResource Include="VideoReview\player.css" LogicalName="VideoReview.player.css" />
+    <EmbeddedResource Include="VideoReview\objectives.json" LogicalName="VideoReview.objectives.json" />
     <EmbeddedResource Include="VideoReview\player.js" LogicalName="VideoReview.player.js" />
     <EmbeddedResource Include="download-assets.json" LogicalName="download-assets.json" />
   </ItemGroup>
@@ -66,7 +68,7 @@
       <CopyToPublishDirectory Condition="'$(IncludeBundledModels)' != 'true'">Never</CopyToPublishDirectory>
     </Content>
     <None Update="THIRD_PARTY_NOTICES.md;Notices\**\*;docs\**\*;redistribution\ffmpeg\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Update="Launch-Diagnostics.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Launch-Diagnostics.cmd;Analytics.md;Coaching-Cards.md;Draft-Prep.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="ValidateBundledFFmpeg" BeforeTargets="ComputeFilesToPublish" Condition="'$(IncludeBundledTools)' == 'true'">
@@ -93,7 +95,7 @@
   <Target Name="ExcludePersonalSettings" AfterTargets="ComputeFilesToPublish">
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
-        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ResolvedFileToPublish.RelativePath)', '(?i)(^|[\\/])(app-settings|transcription-settings|transcription-device|player-settings|storage|opgg-region|bookmarked-games|game-shares)\.json$'))" />
+        Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ResolvedFileToPublish.RelativePath)', '(?i)(^|[\\/])(app-settings|transcription-settings|transcription-device|player-settings|storage|opgg-region|bookmarked-games|game-shares|development-targets)\.json$'))" />
     </ItemGroup>
   </Target>
   <Target Name="InitializePublishedPreferences" AfterTargets="Publish">

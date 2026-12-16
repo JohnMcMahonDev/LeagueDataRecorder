@@ -4,21 +4,126 @@ namespace League_Data_Recorder;
 
 internal static class AppTheme
 {
-    internal static readonly Color Background = Color.FromArgb(18, 21, 27);
-    internal static readonly Color Surface = Color.FromArgb(25, 29, 37);
-    internal static readonly Color Inset = Color.FromArgb(20, 24, 31);
-    internal static readonly Color Raised = Color.FromArgb(39, 48, 62);
-    internal static readonly Color Border = Color.FromArgb(52, 63, 79);
-    internal static readonly Color ControlBorder = Color.FromArgb(92, 110, 136);
-    internal static readonly Color Hover = Color.FromArgb(51, 66, 86);
-    internal static readonly Color Selection = Color.FromArgb(36, 65, 99);
-    internal static readonly Color Primary = Color.FromArgb(37, 96, 167);
-    internal static readonly Color PrimaryHover = Color.FromArgb(44, 109, 182);
-    internal static readonly Color Text = Color.FromArgb(238, 242, 249);
-    internal static readonly Color Muted = Color.FromArgb(174, 187, 206);
-    internal static readonly Color Accent = Color.FromArgb(141, 201, 255);
-    internal static readonly Color Success = Color.FromArgb(114, 218, 181);
-    internal static readonly Color Error = Color.FromArgb(255, 153, 162);
+    internal static readonly string[] Schemes = WorkspaceStyle.All.Select(style => style.Name).ToArray();
+    internal static bool Compact { get; set; }
+    internal static bool DataBars { get; set; } = true;
+    private static Color[] Colors(string values) => values.Split(' ').Select(v =>
+        Color.FromArgb(unchecked((int)0xff000000) | Convert.ToInt32(v, 16))).ToArray();
+    internal static int Scheme { get; private set; }
+    private static Color[] Current => WorkspaceStyle.All[Scheme].Colors;
+    internal static Color Background => Current[0];
+    internal static Color Surface => Current[1];
+    internal static Color Inset => Current[2];
+    internal static Color Raised => Current[3];
+    internal static Color Border => Current[4];
+    internal static Color ControlBorder => Current[5];
+    internal static Color Hover => Current[6];
+    internal static Color Selection => Current[7];
+    internal static Color Primary => Current[8];
+    internal static Color PrimaryHover => Current[9];
+    internal static Color Text => Current[10];
+    internal static Color Muted => Current[11];
+    internal static Color Accent => Current[12];
+    internal static Color Success => Current[13];
+    internal static Color Error => Current[14];
+
+    internal static Color OnPrimary => WorkspaceStyle.All[Scheme].DarkInk ? Background : Color.White;
+    internal static Color Highlight => Current[15];
+    internal static bool Light => WorkspaceStyle.All[Scheme].Light;
+    internal static Color Blend(Color bg, Color ink, int percent) =>
+        Color.FromArgb((bg.R * (100 - percent) + ink.R * percent) / 100,
+            (bg.G * (100 - percent) + ink.G * percent) / 100, (bg.B * (100 - percent) + ink.B * percent) / 100);
+
+    internal static bool StartLight()
+    {
+        try { return WorkspaceStyle.All[WorkspaceStyle.Resolve(PreferenceFiles.Load<AppPreferences>("app-settings.json").ColorScheme)].Light; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { return false; }
+    }
+
+    internal static void SetScheme(Form window, int scheme, bool initial = false)
+    {
+        var old = Current;
+        Scheme = scheme >= 0 && scheme < Schemes.Length ? scheme : 0;
+        var lookup = old.Select((c, i) => (Key: c.ToArgb(), Value: Current[i])).ToDictionary(x => x.Key, x => x.Value);
+        if (initial)
+        {
+            foreach (var pair in Colors("e3e8f1 9da9bc 92b8ef eb939b 222833 243852 2b3341 313947 3665aa 4276c2")
+                .Zip(new[] { Text, Muted, Accent, Error, Raised, Selection, Hover, Border, Primary, PrimaryHover }))
+                lookup[pair.First.ToArgb()] = pair.Second;
+        }
+        Color Map(Color c) => c.IsEmpty || c.A == 0 ? c : lookup.GetValueOrDefault(c.ToArgb(), c);
+        void Style(DataGridViewCellStyle s)
+        {
+            s.BackColor = Map(s.BackColor);
+            s.ForeColor = Map(s.ForeColor);
+            s.SelectionBackColor = Map(s.SelectionBackColor);
+            s.SelectionForeColor = s.SelectionForeColor == Color.White ? Text : Map(s.SelectionForeColor);
+        }
+        void Visit(Control c)
+        {
+            if (c.IsDisposed) return;
+            Color back = Map(c.BackColor), fore = Map(c.ForeColor);
+            if (back != c.BackColor) c.BackColor = back;
+            if (fore != c.ForeColor) c.ForeColor = fore;
+            if (c is Button button)
+            {
+                button.FlatAppearance.BorderColor = Map(button.FlatAppearance.BorderColor);
+                button.FlatAppearance.MouseOverBackColor = Map(button.FlatAppearance.MouseOverBackColor);
+                button.FlatAppearance.MouseDownBackColor = Map(button.FlatAppearance.MouseDownBackColor);
+            }
+            if (c is LinkLabel linkLabel)
+            {
+                linkLabel.LinkColor = Accent;
+                linkLabel.ActiveLinkColor = Text;
+                linkLabel.DisabledLinkColor = Muted;
+            }
+            if (c is DataGridView grid)
+            {
+                grid.BackgroundColor = Map(grid.BackgroundColor);
+                grid.GridColor = Map(grid.GridColor);
+                Style(grid.DefaultCellStyle);
+                Style(grid.RowsDefaultCellStyle);
+                Style(grid.AlternatingRowsDefaultCellStyle);
+                Style(grid.ColumnHeadersDefaultCellStyle);
+                Style(grid.RowHeadersDefaultCellStyle);
+                foreach (DataGridViewColumn column in grid.Columns)
+                {
+                    if (column.HasDefaultCellStyle) Style(column.DefaultCellStyle);
+                    if (column.HeaderCell.HasStyle) Style(column.HeaderCell.Style);
+                    if (column is DataGridViewLinkColumn link) link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor = Accent;
+                }
+                // The scouting and comparison grids also store colors on rows and cells.
+                if (!initial && !grid.VirtualMode)
+                    for (int i = 0; i < grid.Rows.Count; i++)
+                    {
+                        var row = grid.Rows.SharedRow(i);
+                        if (row.HasDefaultCellStyle) Style(row.DefaultCellStyle);
+                        if (row.Index >= 0)
+                            foreach (DataGridViewCell cell in row.Cells)
+                                if (cell.HasStyle) Style(cell.Style);
+                    }
+            }
+            if (c.IsHandleCreated && (c is TextBoxBase or ListView or ComboBox or ScrollBar ||
+                c is ScrollableControl { AutoScroll: true })) ThemeScrollbars(c);
+            if (c is DateTimePicker picker)
+            {
+                picker.CalendarMonthBackground = Surface;
+                picker.CalendarTitleBackColor = Raised;
+                picker.CalendarForeColor = picker.CalendarTitleForeColor = Text;
+                picker.CalendarTrailingForeColor = Muted;
+            }
+            foreach (Control child in c.Controls) Visit(child);
+        }
+        window.SuspendLayout();
+        try
+        {
+            Visit(window);
+            if (window.IsHandleCreated) ApplyNative(window);
+        }
+        finally { window.ResumeLayout(false); }
+        window.Invalidate(true);
+    }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styled = new();
 
@@ -98,7 +203,7 @@ internal static class AppTheme
     {
         if (!OperatingSystem.IsWindows() || SystemInformation.HighContrast)
             return;
-        int enabled = 1;
+        int enabled = Light ? 0 : 1;
         _ = DwmSetWindowAttribute(form.Handle, 20, ref enabled, sizeof(int));
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
@@ -113,13 +218,13 @@ internal static class AppTheme
 
     internal static void ThemeScrollbars(Control control)
     {
-        // Let WinForms choose each native control's theme when its app-wide
-        // dark mode is active (combos and lists use different theme classes).
-#pragma warning disable WFO5001
-        if (Application.IsDarkModeEnabled) return;
-#pragma warning restore WFO5001
         if (OperatingSystem.IsWindows() && !SystemInformation.HighContrast && control.IsHandleCreated)
-            _ = SetWindowTheme(control.Handle, "DarkMode_Explorer", null);
+        {
+#pragma warning disable WFO5001
+            string? theme = Light ? "Explorer" : Application.IsDarkModeEnabled ? null : "DarkMode_Explorer";
+#pragma warning restore WFO5001
+            _ = SetWindowTheme(control.Handle, theme, null);
+        }
     }
 
     [DllImport("dwmapi.dll")]
@@ -131,7 +236,7 @@ internal static class AppTheme
     );
 
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-    private static extern int SetWindowTheme(IntPtr window, string theme, string? id);
+    private static extern int SetWindowTheme(IntPtr window, string? theme, string? id);
 }
 
 public sealed class WorkspaceTabs : TabControl

@@ -22,7 +22,7 @@ internal static class RecordingHistoryFiles
         if (
             !prefix.StartsWith("Game_", StringComparison.Ordinal)
             || !long.TryParse(prefix[5..], out long gameId)
-            || gameId <= 0
+            || gameId == 0
             || !folder.Name.StartsWith(prefix + "_", StringComparison.Ordinal)
             || folder.Name.Length <= prefix.Length + 1
             || recordings?.Name.Equals("Recordings", StringComparison.OrdinalIgnoreCase) != true

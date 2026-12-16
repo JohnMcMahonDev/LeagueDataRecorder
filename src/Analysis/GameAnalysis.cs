@@ -15,13 +15,15 @@ internal sealed class AnalysisTeamGame
 {
     [System.Text.Json.Serialization.JsonInclude]
     internal TeamMoments Moments { get; set; } = new();
-    internal ObjectivePreparationReport Preparation { get; set; } = new([], "");
     [System.Text.Json.Serialization.JsonInclude]
     internal string RecordingPath { get; init; } = "";
     [System.Text.Json.Serialization.JsonInclude]
     internal GamePatch? Patch { get; init; }
     [System.Text.Json.Serialization.JsonInclude]
     internal bool? IsPlayerTeam { get; init; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal bool PartialStats { get; init; }
+    internal VoiceMoments? Voice { get; set; }
     internal double? Outlook { get; set; }
     [System.Text.Json.Serialization.JsonInclude]
     internal string GameId { get; init; } = "";
@@ -46,11 +48,13 @@ internal sealed class AnalysisTeamGame
     [System.Text.Json.Serialization.JsonInclude]
     internal List<AnalysisPlayerGame> Players { get; init; } = new();
     [System.Text.Json.Serialization.JsonInclude]
-    internal Dictionary<string, bool?> Objectives { get; init; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, ObjectiveTally> Objectives { get; init; } = new(StringComparer.Ordinal);
 }
 
 internal sealed class AnalysisPlayerGame
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    internal PlayerMoments Moments { get; set; } = new();
     internal double? DamagePerGold => Gold > 0 ? Damage / Gold : null;
     [System.Text.Json.Serialization.JsonInclude]
     internal double? GankDeaths { get; set; }
@@ -102,6 +106,7 @@ internal sealed class AnalysisPlayerGame
 
 internal sealed class AnalysisStatRow
 {
+    internal Dictionary<string, Measure> Context { get; init; } = new();
     internal double? DamagePerGold { get; init; }
     internal double? GankDeaths { get; init; }
     internal double? Picks { get; init; }
@@ -149,7 +154,6 @@ internal sealed class AnalysisStatRow
 
 internal static class GameAnalysis
 {
-    internal static readonly string[] ObjectiveNames = { "Dragon", "Soul", "Baron", "Herald", "Grubs", "Elder" };
     private const string PostSuffix = "_ParsedPostGameData.json";
 
     // Read the exact selected recording, independently of Analysis filters and
@@ -159,20 +163,16 @@ internal static class GameAnalysis
     {
         var result = new AnalysisDataset();
         cancellationToken.ThrowIfCancellationRequested();
-        using var post = ReadJson(gamePath + PostSuffix);
-        string id = Text(Get(post.RootElement, "gameInfo"), "gameId");
-        if (id.Length == 0) id = Path.GetFileName(gamePath);
         string sessionRoot = Path.Combine(root, "Sessions");
         if (!Directory.Exists(sessionRoot) && string.Equals(Path.GetFileName(root.TrimEnd(
                 Path.DirectorySeparatorChar)), "Recordings", StringComparison.OrdinalIgnoreCase))
             sessionRoot = Path.Combine(Path.GetDirectoryName(root)!, "Sessions");
-        var sessions = ReadSessions(sessionRoot, result, cancellationToken);
         string sessionId = GetSessionId(Path.GetDirectoryName(gamePath)!);
+        var sessions = ReadSessions(sessionRoot, result, cancellationToken, sessionId);
         sessions.TryGetValue(sessionId, out var names);
-        var games = ReadTeams(post.RootElement, gamePath, id, sessionId, names, result);
-        cancellationToken.ThrowIfCancellationRequested();
-        ReadObjectives(gamePath, post.RootElement, games, result);
-        result.Games.AddRange(games);
+        var entry = ReadRecording(gamePath, sessionId, names, cancellationToken);
+        result.Games.AddRange(entry.Games);
+        result.Warnings.AddRange(entry.Warnings);
         return result;
     }
 
@@ -211,23 +211,12 @@ internal static class GameAnalysis
         }, i =>
         {
             var path = sorted[i];
-            var local = new AnalysisDataset();
             try
             {
                 string gamePath = path[..^PostSuffix.Length];
                 string sessionId = GetSessionId(Path.GetDirectoryName(path)!);
                 sessions.TryGetValue(sessionId, out var names);
-                string stamp = GameStatsCache.Stamp(gamePath, names);
-                if (GameStatsCache.TryRead(gamePath, stamp) is { } cached) { entries[i] = cached; return; }
-                using var post = ReadJson(path);
-                string id = Text(Get(post.RootElement, "gameInfo"), "gameId");
-                if (id.Length == 0) id = Path.GetFileName(gamePath);
-                var games = ReadTeams(post.RootElement, gamePath, id, sessionId, names, local);
-                if (games.Count == 0) local.Warnings.Add($"{Path.GetFileName(path)}: no usable team/player statistics.");
-                else ReadObjectives(gamePath, post.RootElement, games, local);
-                entries[i] = new(stamp, games, local.Warnings);
-                if (games.Count > 0 && local.Warnings.Count == 0 && stamp == GameStatsCache.Stamp(gamePath, names))
-                    GameStatsCache.Save(gamePath, entries[i]);
+                entries[i] = ReadRecording(gamePath, sessionId, names, cancellationToken);
             }
             catch (Exception ex) when (IsDataError(ex) || ex is InvalidDataException or ArgumentException)
             { entries[i] = new("", [], [$"{Path.GetFileName(path)}: {ex.Message}"]); }
@@ -261,6 +250,9 @@ internal static class GameAnalysis
             (!from.HasValue || g.PlayedAt?.Date >= from.Value.Date) &&
             (!to.HasValue || g.PlayedAt?.Date <= to.Value.Date)).ToList();
 
+    internal static List<AnalysisStatRow> PrimaryPlayerRows(IEnumerable<RoleSlot> slots) =>
+        slots.Select(slot => Aggregate(slot.Key, slot.Name, slot.Appearances)).ToList();
+
     internal static List<AnalysisStatRow> PlayerRows(IEnumerable<AnalysisTeamGame> games) => games
         .SelectMany(g => g.Players).GroupBy(p => p.Identity, StringComparer.OrdinalIgnoreCase)
         .Select(g => Aggregate(g.Key, g.OrderBy(p => p.Game.PlayedAt).Last().Name, g))
@@ -288,34 +280,16 @@ internal static class GameAnalysis
         AnalysisTeamGame current) => games.Where(g => g.TeamKey == current.TeamKey && g.GameId != current.GameId)
             .DistinctBy(g => g.GameId).ToList();
 
-    internal static bool AttachPreparation(AnalysisDataset data, string path, ObjectivePreparationReport preparation)
-    {
-        var teams = data.Games.Where(g => g.RecordingPath == path && g.IsPlayerTeam == true).ToArray();
-        if (teams.Length != 1)
-        {
-            data.Warnings.Add($"{Path.GetFileName(path)}: preparation could not be assigned because the recording team is unknown.");
-            foreach (var game in data.Games.Where(g => g.RecordingPath == path))
-                game.Preparation = new([], "Recording-team ownership is unavailable. " + preparation.Status);
-            return false;
-        }
-        teams[0].Preparation = preparation;
-        return true;
-    }
+    internal static void AttachComms(AnalysisDataset data, string path, CommsAnalysisReport report) =>
+        AttachComms(data.Games.Where(g => g.RecordingPath == path), report);
 
-    internal static void AttachComms(AnalysisDataset data, string path, CommsAnalysisReport report)
+    internal static void AttachComms(IEnumerable<AnalysisTeamGame> source, CommsAnalysisReport report)
     {
         if (report.Version != CommsAnalysisReport.CurrentVersion || !report.HasTimedWords) return;
         // Voice recordings belong to the recording team. Never copy role metrics to opponents.
-        var teams = data.Games.Where(g => g.RecordingPath == path && g.IsPlayerTeam == true).ToArray();
-        if (teams.Length != 1)
-        {
-            if (report.Preparation.Windows.Count > 0)
-                data.Warnings.Add($"{Path.GetFileName(path)}: preparation windows exist, but the recording team could not be identified from saved ownership or draft picks.");
-            return;
-        }
-        teams[0].Preparation = report.Preparation;
-        if (report.Preparation.Windows.Count > 0 && report.Preparation.Windows.All(w => !w.LeadSeconds.HasValue))
-            data.Warnings.Add($"{Path.GetFileName(path)}: preparation mentions/captures were found, but their spawn times are unavailable. Hover the preparation column for saved patch/map details.");
+        var teams = source.Where(g => g.IsPlayerTeam == true).ToArray();
+        if (teams.Length != 1) return;
+        teams[0].Voice = report.Voice;
         teams[0].Outlook = report.OutlookEnabled ? report.Outlook?.TeamVibe : null;
         foreach (var role in teams[0].Players.GroupBy(p => p.Role))
         {
@@ -342,7 +316,7 @@ internal static class GameAnalysis
         var kdaGames = players.Where(p => p.Kills.HasValue && p.Deaths.HasValue && p.Assists.HasValue).ToList();
         return new AnalysisStatRow
         {
-            Key = key, Name = name,
+            Key = key, Name = name, Context = PlayerMoments.Summarize(players),
             Role = players.GroupBy(p => p.Role).OrderByDescending(g => g.Count())
                 .ThenBy(g => RoleOrder(g.Key)).First().Key,
             Games = players.Count, Wins = players.Count(p => p.Game.Won == true),
@@ -387,19 +361,21 @@ internal static class GameAnalysis
 
     internal static double? Average(IEnumerable<double?> values)
     {
-        var present = values.Where(x => x.HasValue).Select(x => x!.Value).ToArray();
-        return present.Length == 0 ? null : present.Average();
+        return values.Average();
     }
 
     private static double? Divide(double? a, double? b) => a.HasValue && b > 0 ? a / b : null;
-    private static int RoleOrder(string role) => role switch { "Top" => 0, "Jungle" => 1, "Mid" => 2, "ADC" => 3, "Support" => 4, _ => 5 };
+    internal static int RoleOrder(string role) => role switch { "Top" => 0, "Jungle" => 1, "Mid" => 2, "ADC" => 3, "Support" => 4, _ => 5 };
 
     private static Dictionary<string, (string Ally, string Enemy, string GameType)> ReadSessions(string path,
-        AnalysisDataset data, CancellationToken cancellationToken)
+        AnalysisDataset data, CancellationToken cancellationToken, string? requested = null)
     {
         var sessions = new Dictionary<string, (string, string, string)>(StringComparer.OrdinalIgnoreCase);
-        if (!Directory.Exists(path)) return sessions;
-        foreach (string file in Directory.EnumerateFiles(path, "Session_*_Data.json"))
+        if (!Directory.Exists(path) || requested == "") return sessions;
+        string? selected = requested == null ? null : Path.Combine(path, "Session_" + requested + "_Data.json");
+        IEnumerable<string> files = selected != null && File.Exists(selected) ? [selected] :
+            Directory.EnumerateFiles(path, "Session_*_Data.json");
+        foreach (string file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -415,7 +391,7 @@ internal static class GameAnalysis
     }
 
     private static List<AnalysisTeamGame> ReadTeams(JsonElement root, string path, string id,
-        string sessionId, (string Ally, string Enemy, string GameType) names, AnalysisDataset data)
+        string sessionId, (string Ally, string Enemy, string GameType) names, AnalysisDataset data, JsonElement details, JsonElement timeline, JsonElement live)
     {
         var games = new List<AnalysisTeamGame>();
         var info = Get(root, "gameInfo");
@@ -436,6 +412,7 @@ internal static class GameAnalysis
         date ??= File.GetLastWriteTime(path + PostSuffix);
         double? minutes = seconds > 0 ? seconds / 60 : null;
         int localTeam = RecordingTeamOwnership.Find(path, root) ?? 0;
+        var patch = GamePatch.FromJson(root) ?? GamePatch.FromJson(details) ?? GamePatch.FromJson(live) ?? GamePatch.ReadRaw(path);
         bool bothFalse = Array(Get(root, "teams")).Count() == 2 &&
             Array(Get(root, "teams")).All(t => Boolean(t, "isPlayerTeam") == false);
         RecordingTeamNames? nameOverrides = null;
@@ -463,9 +440,10 @@ internal static class GameAnalysis
             var game = new AnalysisTeamGame
             {
                 RecordingPath = path, IsPlayerTeam = isAlly,
-                Patch = GamePatch.FromJson(root) ?? GamePatch.Read(path),
+                Patch = patch,
                 GameId = id, TeamId = teamId, TeamKey = key, TeamName = name,
                 GameType = GameTypes.Normalize(string.IsNullOrWhiteSpace(nameOverrides?.GameType) ? names.GameType : nameOverrides.GameType), PlayedAt = date, Minutes = minutes,
+                PartialStats = Boolean(info, "partialStats") == true,
                 Won = Boolean(team, "isWinningTeam") ?? WinFromPlayers(team),
             };
             foreach (var p in Array(Get(team, "players")))
@@ -494,19 +472,19 @@ internal static class GameAnalysis
                     Deaths = Stat(stats, "deaths", "NUM_DEATHS"), Assists = Stat(stats, "assists", "ASSISTS"),
                     Damage = Stat(stats, "totalDamageDealtToChampions", "TOTAL_DAMAGE_DEALT_TO_CHAMPIONS"),
                     DamageTaken = Stat(stats, "totalDamageTaken", "TOTAL_DAMAGE_TAKEN"),
-                    Cs = laneCs.HasValue && jungleCs.HasValue ? laneCs + jungleCs : null,
+                    Cs = laneCs.HasValue && jungleCs.HasValue ? laneCs + jungleCs : Stat(stats, "creepScore"),
                     Gold = Stat(stats, "goldEarned", "GOLD_EARNED"), Vision = Stat(stats, "visionScore", "VISION_SCORE"),
                 });
             }
             if (game.Players.Count > 0) games.Add(game);
         }
-        var lanesByTeam = LaneMatchups.ReadTeams(path, root);
+        if (timeline.ValueKind == JsonValueKind.Undefined) timeline = Get(root, "timeline");
         foreach (var game in games)
         {
             var opponent = games.FirstOrDefault(g => g != game);
             game.OpponentKey = opponent?.TeamKey ?? "unknown";
             game.OpponentName = opponent?.TeamName ?? "Unknown opponent";
-            var lanes = lanesByTeam.GetValueOrDefault(game.TeamId) ?? new LaneTimeline([], "Unknown team side.");
+            var lanes = LaneMatchups.Build(timeline, details, root, game.TeamId);
             foreach (var player in game.Players)
             {
                 var matches = lanes.Matchups.Where(m => player.Identity.StartsWith("puuid:", StringComparison.Ordinal) &&
@@ -535,71 +513,44 @@ internal static class GameAnalysis
         return games;
     }
 
-    private static void ReadObjectives(string path, JsonElement post, List<AnalysisTeamGame> games, AnalysisDataset data)
+    private static GameStatsCache.Snapshot ReadRecording(string path, string sessionId,
+        (string Ally, string Enemy, string GameType) names, CancellationToken cancellationToken)
     {
-        JsonDocument? live = null;
-        try
+        cancellationToken.ThrowIfCancellationRequested();
+        string stamp = GameStatsCache.Stamp(path, names);
+        if (GameStatsCache.TryRead(path, stamp) is { } cached) return cached;
+        var data = new AnalysisDataset();
+        using var postDoc = ReadJson(path + PostSuffix);
+        var post = postDoc.RootElement;
+        string id = Text(Get(post, "gameInfo"), "gameId");
+        if (id.Length == 0) id = Path.GetFileName(path);
+        JsonDocument? Optional(string file, string label)
         {
-            if (File.Exists(path + "_ParsedGameData.json")) live = ReadJson(path + "_ParsedGameData.json");
+            try { return File.Exists(file) ? ReadJson(file) : null; }
+            catch (Exception ex) when (IsDataError(ex))
+            {
+                data.Warnings.Add($"{Path.GetFileName(path)} {label}: {ex.Message}");
+                return null;
+            }
         }
-        catch (Exception ex) when (IsDataError(ex))
-        { data.Warnings.Add($"{Path.GetFileName(path)} objectives: {ex.Message}"); }
-        using (live)
+        using var details = Optional(MatchTimelineStore.DetailsPath(path), "match details");
+        using var timeline = Optional(MatchTimelineStore.TimelinePath(path), "match timeline");
+        using var liveDoc = Optional(path + "_ParsedGameData.json", "live data");
+        var match = details?.RootElement ?? default;
+        var history = timeline?.RootElement ?? default;
+        var games = ReadTeams(post, path, id, sessionId, names, data, match, history, liveDoc?.RootElement ?? default);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (games.Count == 0) data.Warnings.Add($"{Path.GetFileName(path)}: no usable team/player statistics.");
+        else
         {
-            try { TeamMetrics.Populate(path, post, live?.RootElement ?? default, games); }
+            try { TeamMetrics.Populate(post, liveDoc?.RootElement ?? default, match, history, games); }
             catch (Exception ex) when (IsDataError(ex) || ex is InvalidDataException or ArgumentException)
             { data.Warnings.Add($"{Path.GetFileName(path)} events: {ex.Message}"); }
-            var eventsToken = live is null ? default : Get(live.RootElement, "events");
-            var events = Array(eventsToken).ToList();
-            bool complete = events.Any(e => Text(e, "EventName") == "GameStart") &&
-                events.Any(e => Text(e, "EventName") == "GameEnd");
-            var counts = games.ToDictionary(g => g.TeamId, _ => ObjectiveNames.ToDictionary(n => n, _ => 0));
-            var uncertain = new HashSet<string>(StringComparer.Ordinal);
-            var unique = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var e in events)
-            {
-                string type = Text(e, "EventName");
-                string? objective = type switch
-                {
-                    "BaronKill" => "Baron", "HeraldKill" => "Herald", "HordeKill" or "VoidGrubKill" => "Grubs",
-                    "DragonKill" => Text(e, "DragonType").Equals("Elder", StringComparison.OrdinalIgnoreCase) ? "Elder" : "Dragon",
-                    _ => null,
-                };
-                if (objective is null) continue;
-                if (type == "DragonKill" && Text(e, "DragonType").Length == 0)
-                {
-                    uncertain.Add("Dragon");
-                    uncertain.Add("Soul");
-                    uncertain.Add("Elder");
-                    continue;
-                }
-                string eventKey = Text(e, "EventID");
-                if (eventKey.Length == 0) eventKey = e.GetRawText();
-                if (!unique.Add(eventKey)) continue;
-                string killer = Text(e, "KillerName");
-                var exact = games.Where(g => g.Players.Any(p => p.Account.Equals(killer, StringComparison.OrdinalIgnoreCase))).ToArray();
-                var candidates = exact.Length > 0 ? exact : games.Where(g => g.Players.Any(p =>
-                    p.Account.Split('#')[0].Equals(killer, StringComparison.OrdinalIgnoreCase))).ToArray();
-                if (candidates.Length == 1)
-                {
-                    counts[candidates[0].TeamId][objective]++;
-                    if (objective == "Dragon") counts[candidates[0].TeamId]["Soul"]++;
-                }
-                else { uncertain.Add(objective); if (objective == "Dragon") uncertain.Add("Soul"); }
-            }
-            foreach (var game in games)
-            {
-                foreach (string objective in ObjectiveNames)
-                {
-                    bool obtained = counts[game.TeamId][objective] >= (objective == "Soul" ? 4 : 1);
-                    game.Objectives[objective] = obtained ? true : complete && !uncertain.Contains(objective) ? false : null;
-                }
-                // The end-game total is authoritative, even if live capture started late.
-                var postTeam = Array(Get(post, "teams")).FirstOrDefault(t => Number(t, "teamId") == game.TeamId);
-                double? barons = Stat(Get(postTeam, "stats"), "baronKills", "BARON_KILLS");
-                if (barons.HasValue) game.Objectives["Baron"] = barons > 0;
-            }
         }
+        var entry = new GameStatsCache.Snapshot(stamp, games, data.Warnings);
+        if (games.Count > 0 && data.Warnings.Count == 0 && stamp == GameStatsCache.Stamp(path, names))
+            GameStatsCache.Save(path, entry);
+        return entry;
     }
 
     private static bool? WinFromPlayers(JsonElement team)

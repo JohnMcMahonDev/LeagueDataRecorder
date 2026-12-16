@@ -234,13 +234,7 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 .overlay-heading span { color: #abb9cd; flex: 1; }
 .overlay-heading button { margin-left: auto; }
 .track-heading { display: flex; align-items: center; gap: 14px; font-size: 12px; color: #c8d7ea; margin: 12px 0 6px; }
-#preparationHint, #laneHint { color: #9baec5; font-size: 10px; }
-.prep-row { display: grid; grid-template-columns: 76px minmax(0,1fr); gap: 9px; align-items: center; min-height: 27px; font-size: 10px; }
-.prep-track { position: relative; height: 22px; background: #0a111d; border-bottom: 1px solid #29394f; }
-.prep-window { position: absolute; top: 2px; min-height: 18px; height: 18px; min-width: 3px; padding: 0; background: #4a608d; border-color: #9fb4df; border-radius: 3px; }
-.prep-window[data-side="ally"] { background: #28624f; border-color: #83d4ae; }
-.prep-window[data-side="enemy"] { background: #703d4d; border-color: #e29cae; }
-.prep-spawn { position: absolute; width: 2px; top: 0; bottom: 0; background: #f8e8b0; pointer-events: none; }
+#laneHint { color: #9baec5; font-size: 10px; }
 .lane-row { display: grid; grid-template-columns: 160px minmax(0,1fr); gap: 9px; align-items: center; margin: 5px 0; font-size: 10px; color: #c3d3e6; }
 .lane-row > span { overflow: hidden; text-overflow: ellipsis; }
 .lane-graph { height: 46px; padding: 0; min-width: 0; overflow: hidden; background: #0a111d; }
@@ -258,7 +252,7 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 /* Compact overview and focused tracks keep the transport accessible at any stage height. */
 #timelineOverlay { max-height: min(76%, 455px); padding: 0 10px 8px; scrollbar-color: #4d6480 #121e2b; }
 #timelineOverlay[data-view="compact"] { max-height: min(60%, 360px); }
-#timelineOverlay[data-view="compact"]:not(:has(> :is(#fightTimeline,#objectiveTimeline,#takenTimeline,#preparationTimeline,#toneTimeline,#goldTimeline,#laneTimeline):not([hidden])))::after {
+#timelineOverlay[data-view="compact"]:not(:has(> :is(#fightTimeline,#objectiveTimeline,#takenTimeline,#toneTimeline,#goldTimeline,#laneTimeline):not([hidden])))::after {
   content: "No data on the selected tracks. Choose a focused view for details or change Tracks.";
   display:block; color:#b3c6de; font-size:11px; padding:6px;
 }
@@ -274,10 +268,7 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 #timelineOverlay:not([data-view="outlook"]) #toneMarkers text { display:none; }
 #timelineOverlay:not([data-view="outlook"]) #toneNow { font-size: 13px; }
 #timelineOverlay .track-heading { margin: 5px 0; font-size: 11px; gap: 7px; }
-#timelineOverlay[data-view="compact"] .prep-track { height: 15px; }
-#timelineOverlay[data-view="compact"] .prep-window { height: 12px; min-height: 12px; }
-#timelineOverlay[data-view="compact"] .prep-row { min-height: 18px; }
-#preparationRows, #laneRows, #laneScale { font-size: 11px; color: #acbed6; }
+#laneRows, #laneScale { font-size: 11px; color: #acbed6; }
 #laneScale { margin-left: auto; }
 #timelineOverlay:not([data-view="economy"]) #laneHint { display:none; }
 #goldLabel { background: transparent; border: 0; padding: 0; font-weight: 600; color: #edd897; font-size: 11px; }
@@ -310,6 +301,31 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 .review-flag:hover, .review-flag:focus-visible { z-index:2; }
 @media (max-width:650px) {
   #timelineOverlay[data-view="economy"] :is(.gold-timeline,.lane-row) { grid-template-columns: 100px minmax(0,1fr) 67px; }
-  #trackCursor { font-size:10px; } #preparationHint { display:none; }
+  #trackCursor { font-size:10px; }
   #timelineOverlay > .overlay-heading { gap: 5px; }
 }
+
+/* Scope the user's palette to the playback controls. Captions, callouts and
+   objective tracks retain their legibility against the video. */
+[data-recorder] :is(#player > header, #status, #player > .controls, #timelinePicker) {
+  background: var(--ui-surface); color: var(--ui-ink); border-color: var(--ui-edge);
+}
+[data-recorder="light"] :is(#player > header, #player > .controls) { color-scheme: light; }
+[data-recorder] :is(#player > header .badge, #status, .controls > .timeline, #timelinePicker legend) { color: var(--ui-muted); }
+[data-recorder] #status.error { color: var(--ui-error); }
+[data-recorder] .toolbar :is(button, select) {
+  color: var(--ui-ink); background: var(--ui-raised); border-color: var(--ui-edge); border-radius: 4px;
+}
+[data-recorder] .toolbar :is(button, select):hover:enabled { border-color: var(--ui-accent); background: var(--ui-hover); }
+[data-recorder] .toolbar :is(button[aria-pressed="true"], button[aria-expanded="true"]) {
+  color: var(--ui-accent); border-color: var(--ui-accent); background: var(--ui-active);
+}
+[data-recorder] .toolbar button.primary:is(:enabled, :disabled) {
+  background: var(--ui-primary); color: var(--ui-contrast); border-color: var(--ui-primary);
+}
+[data-recorder] .toolbar button.primary:hover:enabled { filter: brightness(1.08); }
+[data-recorder] .controls :is(button, select, input):focus-visible { outline-color: var(--ui-accent); }
+[data-recorder] .controls input { accent-color: var(--ui-accent); }
+[data-recorder] #timelinePicker label:hover { color: var(--ui-accent); }
+[data-recorder] .review-flag::after { background: var(--ui-secondary); }
+[data-recorder] .review-flag:hover::after { background: var(--ui-ink); }

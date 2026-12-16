@@ -72,7 +72,6 @@ public partial class Form1
         string? selectPath = null)
     {
         if (shuttingDownServices || IsDisposed || Disposing) return;
-        _ = RefreshStorageUsageAsync();
         string root = folderTextBox.Text.Trim();
         int version = ++historyVersion;
         historyScan?.Cancel();
@@ -89,6 +88,7 @@ public partial class Form1
                 UpdateHistoryActions();
                 return;
             }
+            _ = RefreshStorageUsageAsync();
             var (games, warnings) = await Task.Run(() => RecordingCatalog.Read(recordingsFolder, root, scan.Token), scan.Token);
             if (IsDisposed || Disposing || version != historyVersion || root != folderTextBox.Text.Trim()) return;
             foreach (var warning in warnings) AppendToLog(warning);
