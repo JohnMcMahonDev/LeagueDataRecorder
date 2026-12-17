@@ -67,6 +67,8 @@
       <CopyToPublishDirectory Condition="'$(IncludeBundledModels)' == 'true'">PreserveNewest</CopyToPublishDirectory>
       <CopyToPublishDirectory Condition="'$(IncludeBundledModels)' != 'true'">Never</CopyToPublishDirectory>
     </Content>
+    <!-- The small-footprint release still needs the local SpellMapper model and lookup files. -->
+    <Content Update="models\SpellMapper\**\*" CopyToPublishDirectory="PreserveNewest" />
     <None Update="THIRD_PARTY_NOTICES.md;Notices\**\*;docs\**\*;redistribution\ffmpeg\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Launch-Diagnostics.cmd;Analytics.md;Coaching-Cards.md;Draft-Prep.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

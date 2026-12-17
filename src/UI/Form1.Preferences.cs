@@ -64,6 +64,7 @@ public partial class Form1
         SetVideoRenderingInputs(saved.Rendering ?? new());
         recordAudioCheckbox.Checked = saved.RecordAudio;
         voiceSourceInput.SelectedItem = VoiceAudioSource.FromId(saved.VoiceSource);
+        analyzeAfterSave.Checked = saved.AnalyzeAfterSave;
         saveReplayCheckbox.Checked = saved.SaveReplay;
         saveRawDataCheckbox.Checked = saved.SaveRawData;
         pollingIntervalInput.Value = Math.Clamp(saved.PollingIntervalMs, pollingIntervalInput.Minimum, pollingIntervalInput.Maximum);
@@ -78,7 +79,7 @@ public partial class Form1
         foreach (var text in new[] { folderTextBox, allyTeamTextBox, enemyTeamTextBox }) text.TextChanged += Changed;
         sessionGameTypeCombo.TextChanged += Changed;
         voiceSourceInput.SelectedIndexChanged += Changed;
-        foreach (var check in new[] { recordVideoCheckbox, hardwareVideoCheckbox, recordAudioCheckbox, saveReplayCheckbox, saveRawDataCheckbox })
+        foreach (var check in new[] { recordVideoCheckbox, hardwareVideoCheckbox, recordAudioCheckbox, saveReplayCheckbox, saveRawDataCheckbox, analyzeAfterSave })
             check.CheckedChanged += Changed;
         pollingIntervalInput.ValueChanged += Changed; gameExpireTimeInput.ValueChanged += Changed;
         videoResolutionInput.SelectedIndexChanged += Changed;
@@ -127,7 +128,7 @@ public partial class Form1
                 GameType = GameTypes.Normalize(sessionGameTypeCombo.Text), RecordVideo = recordVideoCheckbox.Checked,
                 UseHardwareVideoEncoding = hardwareVideoCheckbox.Checked,
                 Rendering = ReadVideoRenderingSettings(),
-                RecordAudio = recordAudioCheckbox.Checked, SaveReplay = saveReplayCheckbox.Checked, SaveRawData = saveRawDataCheckbox.Checked,
+                AnalyzeAfterSave = analyzeAfterSave.Checked, RecordAudio = recordAudioCheckbox.Checked, SaveReplay = saveReplayCheckbox.Checked, SaveRawData = saveRawDataCheckbox.Checked,
                 VoiceSource = SelectedVoiceSource.Id,
                 PollingIntervalMs = pollingIntervalInput.Value, GameExpirySeconds = gameExpireTimeInput.Value,
             });

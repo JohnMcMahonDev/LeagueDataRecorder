@@ -21,7 +21,7 @@ public partial class Form1
         base.OnFormClosing(e);
     }
 
-    private bool CanMoveRecording() => CanDeleteRecording() && !shuttingDownServices &&
+    private bool CanMoveRecording() => CanDeleteRecording() && !drainingQueue && !shuttingDownServices &&
         !exportingReport && !cleaningVideos && !editingVideoLimits && !openingSharing && !pollingShares &&
         gameSharingDialog?.Busy != true && videoReview?.ExportingClip != true && replayAudio == null;
 

@@ -11,7 +11,7 @@ internal static partial class CommsAnalysis
 
     // Keep the grammar explicit: a nearby objective noun alone is not a call.
     internal const string ObjectiveActionPattern = @"\b(?:(?:go\s+)?(?:tower\s+)?div(?:e|ing)|fight(?:ing(?:ing)?)?|contest(?:ing)?|tak(?:e|ing)|start(?:ing)?|do(?:ing)?|hit(?:ting)?|burn(?:ing)?|rush(?:ing)?|secur(?:e|ing)|finish(?:ing)?|steal(?:ing)?|get(?:ting)?|giv(?:e|ing)(?:\s+up)?|conced(?:e|ing)|leav(?:e|ing)|drop(?:ping)?|deploy(?:ing)?|defend(?:ing)?|hold(?:ing)?|sav(?:e|ing)|protect(?:ing)?|push(?:ing)?|sieg(?:e|ing)|set(?:ting)?\s+up|setup|prep(?:ping)?|prepar(?:e|ing)|group(?:ing)?|rotat(?:e|ing)|go(?:ing)?|com(?:e|ing)|walk(?:ing)?|run(?:ning)?|head(?:ing)?|play(?:ing)?(?=\s+for\b)|look(?:ing)?(?:\s+at)?|solo(?:ing)?|reset(?:ting)?|end(?:ing)?)\b|\bcan(?=\s+(?:" + ObjectiveBuildingPattern + @"))";
-    internal const string ObjectiveEpicPattern = @"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|baron(?:\s+nashor)?|nashor|nash|rift(?:\s+herald)?|herald|void\s*grubs|grubs)\b";
+    internal const string ObjectiveEpicPattern = @"\b(?:elder(?:\s+(?:dragon|drake))?|dragon|drake|drag|baron(?:\s+nashor)?|nashor|nash|rift(?:\s+herald)?|herald|void\s*grubs|grubs)\b";
     internal const string ObjectiveNegationPattern = @"\b(?:don\s*'?\s*t|do\s+(?:not|n\s*'?\s*t)|not(?!\s+only\b)|never|can\s*'?\s*t|cannot|can\s+not|won\s*'?\s*t|will\s+not|shouldn\s*'?\s*t|should\s+not|aren\s*'?\s*t)\b";
     private const string ObjectiveLanePattern = @"(?:top|mid|middle|bot|bottom)";
     private const string ObjectiveTierPattern = @"(?:t\s*(?:[123]|one|two|three)|tier\s*(?:[123]|one|two|three)|outer|inner|first|second|third)";
@@ -152,8 +152,14 @@ internal static partial class CommsAnalysis
                     // Going back to base is a recall. A base objective needs an attack/end
                     // verb or an explicitly opposing base; a bare 'can base' is not a capture.
                     if (target.Kind == "base" && (action.Value.Equals("can", StringComparison.OrdinalIgnoreCase) ||
-                        intent.Code == "setup" && !action.Value.StartsWith("look", StringComparison.OrdinalIgnoreCase)) &&
-                        !Regex.IsMatch(text[Math.Max(action.Index, target.Index - 20)..target.Index], @"\b(?:their|enemy|opposing)\s+$", Rx)) continue;
+                        intent.Code == "setup" && !action.Value.StartsWith("look", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // In "their base, we go" the target precedes the action.
+                        // Read the qualifier immediately before the target in either word order.
+                        int lowerBound = action.Index < target.Index ? action.Index : 0;
+                        int start = Math.Max(lowerBound, target.Index - 20);
+                        if (!Regex.IsMatch(text[start..target.Index], @"\b(?:their|enemy|opposing)\s+$", Rx)) continue;
+                    }
                     string bridge = target.Index >= previousTargetEnd ? text[previousTargetEnd..target.Index] : "";
                     if (!Regex.IsMatch(bridge, ObjectiveBridgePattern, Rx) || Regex.Matches(bridge, @"\b\w+\b").Count > 8) continue;
                     if (Regex.IsMatch(text[(target.Index + target.Length)..], @"^\s+(?:dive|diving|aggro|damage|range|shots?)\b", Rx)) continue;
@@ -287,6 +293,11 @@ internal static partial class CommsAnalysis
             {
                 bool incomplete = current is not null && !current.Text.Contains('?') && Regex.IsMatch(current.Text,
                     @"\b(?:fight|contest|give|take|start|do|hit|burn|rush|secure|finish|steal|get|defend|hold|save|protect|siege|push|end|set\s+up|group|rotate|go|come|look|solo|reset|drop|deploy|top|mid|bot|bottom|don't|dont|do\s+not|not)(?:\s+(?:the|a|our|their|this|that|for|at|to|through|up))*[.!]?\s*$", Rx);
+                // A complete sighting such as "Jarvan is mid." must not absorb "Take drag."
+                // A lane ending can still be followed by the rest of a structure name.
+                if (incomplete && current is not null && Regex.IsMatch(current.Text, @"\b" + ObjectiveLanePattern + @"[.!]?\s*$", Rx)
+                    && !Regex.IsMatch(next.Text, @"^\s*(?:" + ObjectiveTierPattern + "|" + ObjectiveStructurePattern + @")\b", Rx))
+                    incomplete = false;
                 if (incomplete && current is not null && (!next.BlockedStart || next.BoundarySeconds < current.Start) && next.Start >= current.End - .05 && next.Start - current.End <= FragmentGapSeconds && next.End - current.Start <= 12)
                     current = new Utterance { Tokens = current.Tokens.Concat(next.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList(), BlockedStart = current.BlockedStart, BoundarySeconds = current.BoundarySeconds };
                 else { if (current is not null) result.Add(current); current = next; }
@@ -336,7 +347,7 @@ internal static partial class CommsAnalysis
         {
             string value = m.Value.ToLowerInvariant();
             string label = value.StartsWith("elder", StringComparison.Ordinal) ? "elder" :
-                Regex.IsMatch(value, @"^(?:dragon|drake)$") ? "dragon" : Regex.IsMatch(value, @"^(?:baron|nash)") ? "baron" :
+                Regex.IsMatch(value, @"^(?:dragon|drake|drag)$") ? "dragon" : Regex.IsMatch(value, @"^(?:baron|nash)") ? "baron" :
                 value.Contains("herald", StringComparison.Ordinal) || value == "rift" ? "herald" : "grubs";
             var lane = label == "herald" ? Regex.Match(text[(m.Index + m.Length)..], @"^\s+(?:(?:in|at|to)\s+)?(?<lane>top|mid|middle|bot|bottom)\b", Rx) : Match.Empty;
             string route = lane.Success ? ObjectiveLane(lane.Groups["lane"].Value) : "";

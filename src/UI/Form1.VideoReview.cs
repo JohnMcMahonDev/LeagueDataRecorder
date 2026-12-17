@@ -129,7 +129,7 @@ public partial class Form1
             try
             {
                 report = await Task.Run(() => CommsAnalysisCache.GetAsync(gamePath, GetTranscriptOutputPath(gamePath),
-                    () => ReadTranscriptAsync(gamePath), settings.CallDetectionEnabled, settings.Emotion.Enabled));
+                    () => ReadTranscriptAsync(gamePath), settings.CallDetectionEnabled));
                 callFindings = report?.Findings ?? [];
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException)
@@ -143,16 +143,11 @@ public partial class Form1
         if (request != commsRequestId || IsDisposed || Disposing) return;
         champions = champions.ToDictionary(p => p.Key, p => AnalysisChampionDisplayName(p.Value), StringComparer.OrdinalIgnoreCase);
         var captions = VideoCommsTimeline.Build(transcript, roles, champions, VideoPortrait);
-        var tone = settings.Emotion.Enabled
-            ? report?.Outlook is { } outlook ? VideoCommsTone.FromReport(outlook)
-                : await Task.Run(() => VideoCommsTone.Read(gamePath, transcript, roles))
-            : new VideoCommsTone([], "Outlook inference is disabled in Settings → Analysis.");
         if (request != commsRequestId || IsDisposed || Disposing) return;
         string status = transcript is null ? "No transcript yet. Select Transcribe to add comms." :
             captions.Count == 0 ? "This transcript has no timed speech to display." : "";
         var calls = VideoCallTimeline.Build(callFindings, roles, champions, VideoPortrait);
-        var bookmarks = transcript is null ? [] : TranscriptTools.Bookmarks(TranscriptPostProcessor.GroupForDisplay(transcript.Words ?? []));
-        videoReview.SetComms(gamePath, captions, status, transcript?.AudioTimelineShiftSeconds ?? 0, calls, tone, bookmarks);
+        videoReview.SetComms(gamePath, captions, status, transcript?.AudioTimelineShiftSeconds ?? 0, calls);
         UpdateCommsShares(transcript, roles, champions, report);
     }
 

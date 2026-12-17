@@ -1378,6 +1378,7 @@ public partial class Form1 : Form
 
         AppendToLog($"Game {gameId} saved.");
         _ = RunVideoRetentionAsync(gamePath);
+        QueueSavedGame(gamePath);
     }
 
     private async Task SaveSessionData()

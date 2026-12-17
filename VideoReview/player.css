@@ -70,22 +70,6 @@ audio { display: none; }
 .taken-entry-time { flex: 0 0 42px; color: #d3c7a8; font-size: 10px; font-variant-numeric: tabular-nums; }
 .taken-entry[aria-current="true"] { background: #3b3424; border-color: #ebdaa6; }
 .timeline { height: 20px; }
-.tone-timeline { display: grid; grid-template-columns: 76px minmax(0, 1fr) 54px; gap: 9px; align-items: center; height: 29px; font-size: 10px; color: #abc9cb; }
-#toneToggle { min-height: 22px; font-size: 10px; padding: 2px 1px; background: transparent; border-color: transparent; color: #abd6d3; }
-#toneToggle:hover, #toneToggle[aria-expanded="true"] { background: #23383e; border-color: #5c8a8d; }
-#toneNow { text-align: right; overflow: hidden; text-overflow: ellipsis; }
-#toneMarkers { position: relative; min-width: 0; height: 25px; background: #101821; border-radius: 3px; }
-.tone-segment { position: absolute; top: 0; height: 25px; min-height: 0; min-width: 1px; padding: 0; border: 0; border-radius: 1px; background: transparent; }
-.tone-segment span { position: absolute; bottom: 2px; left: 0; right: 1px; min-height: 5px; background: var(--tone-color); border-radius: 2px 2px 0 0; }
-.tone-segment:hover, .tone-segment:focus-visible { background: #ffffff20; z-index: 2; }
-.tone-segment[aria-current="true"] { outline: 1px solid #ecf8f4; z-index: 1; }
-.tone-empty { display: block; padding: 5px; color: #91a6b2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#toneDetails { position: absolute; bottom: calc(100% + 4px); left: 11px; right: 11px; z-index: 8; max-height: min(260px, 55vh); overflow: auto; padding: 12px; border: 1px solid #5c8a8d; border-radius: 8px; background: #132127fa; box-shadow: 0 3px 15px #0009; font-size: 11px; color: #b5c8d3; }
-#toneDetails strong { color: #d8ece9; }
-.tone-estimate { margin-left: 12px; color: #89aeb1; font-size: 10px; }
-#toneDetails p { line-height: 1.5; margin: 8px 0 0; }
-.tone-legend { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 7px; border-top: 4px solid transparent; border-image: linear-gradient(90deg, #bf7987, #8c9eaa, #5eb8a2) 1; }
-.tone-negative { color: #e3a0aa; }.tone-positive { color: #83cbb6; }
 #duration, #fightCount, #objectiveCount { text-align: right; }
 .fight-timeline { height: 25px; }
 #fightListToggle { font-size: 10px; min-height: 22px; padding: 2px 3px; background: transparent; border-color: transparent; color: #b0bfd2; }
@@ -136,6 +120,11 @@ audio { display: none; }
 .objective-marker { position: absolute; top: 1px; width: 17px; height: 19px; min-height: 0; display: flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 0; background: transparent; }
 [data-call-kind="summoner"] { --call-color: #f0ca70; --call-fill: #805c25; }
 [data-call-kind="tracking"] { --call-color: #74d9cf; --call-fill: #236d68; }
+[data-call-kind="ultimate"] { --call-color: #ff9fb7; --call-fill: #903d5a; }
+[data-call-kind="ability"] { --call-color: #a5cdff; --call-fill: #315b96; }
+[data-call-kind="roam"] { --call-color: #a8e392; --call-fill: #416b38; }
+[data-call-kind="missing"] { --call-color: #ffad75; --call-fill: #864222; }
+[data-call-kind="timer"] { --call-color: #89e2fa; --call-fill: #23647e; }
 [data-call-kind="mixed"] { --call-color: #d7def0; --call-fill: #586780; }
 .objective-marker.call-group { gap: 4px; padding-right: 4px; border-radius: 4px; background: #282638; }
 .call-group-count { color: #eef1ff; font-size: 10px; font-weight: 600; }
@@ -206,10 +195,6 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 #goldMarkers { position: relative; min-width: 0; width: 100%; height: 38px; min-height: 0; border: 0; border-bottom: 1px solid #564b33; border-radius: 0; padding: 0; background: #121a23; text-align: center; color: #a99d7c; font-size: 10px; }
 #goldMarkers svg { display: block; width: 100%; height: 100%; }
 .taken-group-count { position: absolute; right: -4px; top: -2px; min-width: 13px; border-radius: 6px; background: #e1cc8d; color: #151b25; padding: 0 3px; font-size: 9px; font-weight: 700; line-height: 13px; }
-.tone-person-label { margin-left: 14px; margin-right: 6px; }
-#tonePerson { max-width: 170px; min-height: 23px; font-size: 11px; padding: 1px 5px; }
-#toneMarkers { background: linear-gradient(#71808d55, #71808d55) center / 100% 1px no-repeat, #101821; }
-.tone-segment span { min-height: 1px; border-radius: 1px; }
 
 #mediaLoading { position: absolute; inset: 0; z-index: 6; display: flex; justify-content: center; align-items: center; gap: 11px; color: #e2eaf5; background: #0c1422bb; font-size: 13px; pointer-events: none; }
 .loading-spinner { width: 23px; height: 23px; border: 2px solid #68819b66; border-top-color: #a8cefa; border-radius: 50%; animation: loading-spin .8s linear infinite; }
@@ -218,15 +203,6 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 #goldNow[data-advantage="ally"] { color: #72d7a4; }
 #goldNow[data-advantage="enemy"] { color: #ed8c9b; }
 #goldNow[data-advantage="even"] { color: #b5c4d7; }
-/* Outlook is a full graph, with the same fixed scale in every recording. */
-.tone-timeline { height: auto; min-height: 132px; grid-template-rows: 108px 18px; border: 1px solid #435972; border-radius: 7px; padding: 6px 5px 2px; margin: 7px 0; background: #101a27; }
-#toneToggle { color: #dceaff; font-weight: 650; font-size: 12px; }
-#toneMarkers { height: 104px; background: #0c1522; cursor: crosshair; border-radius: 4px; }
-#toneMarkers svg { width: 100%; height: 100%; display: block; overflow: hidden; }
-#outlookActivePoint { stroke: #f3f8ff; stroke-width: 1px; }
-#toneMarkers:focus-visible { outline: 2px solid #8ebfed; outline-offset: 2px; }
-#toneNow { font-size: 20px; font-weight: 650; color: #d9eaff; }
-#toneHint { grid-column: 2 / 4; align-self: start; color: #9fb1c9; font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* Review tracks float over the stage; playback controls retain a fixed height. */
 #timelineOverlay { position: absolute; z-index: 7; left: 8px; right: 8px; bottom: 8px; max-height: calc(100% - 16px); overflow: auto; padding: 8px 12px 12px; background: #101a28f5; border: 1px solid #526981; border-radius: 8px; box-shadow: 0 4px 24px #0009; }
@@ -245,14 +221,14 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 #clipPanel input { width: 96px; padding: 6px; color: #ecf3ff; background: #0d1724; border: 1px solid #65809e; border-radius: 4px; }
 #clipError { color: #f5a9b9 !important; min-height: 14px; }
 
-#timelineOverlay #fightList, #timelineOverlay #objectiveList, #timelineOverlay #takenList, #timelineOverlay #toneDetails { position: static; margin: 6px 0; max-height: 240px; }
+#timelineOverlay #fightList, #timelineOverlay #objectiveList, #timelineOverlay #takenList { position: static; margin: 6px 0; max-height: 240px; }
 .toolbar { flex-wrap: wrap; }
 @media (max-width: 640px) { .lane-row { grid-template-columns: 110px minmax(0, 1fr); } }
 
 /* Compact overview and focused tracks keep the transport accessible at any stage height. */
 #timelineOverlay { max-height: min(76%, 455px); padding: 0 10px 8px; scrollbar-color: #4d6480 #121e2b; }
 #timelineOverlay[data-view="compact"] { max-height: min(60%, 360px); }
-#timelineOverlay[data-view="compact"]:not(:has(> :is(#fightTimeline,#objectiveTimeline,#takenTimeline,#toneTimeline,#goldTimeline,#laneTimeline):not([hidden])))::after {
+#timelineOverlay[data-view="compact"]:not(:has(> :is(#fightTimeline,#objectiveTimeline,#takenTimeline,#goldTimeline,#laneTimeline):not([hidden])))::after {
   content: "No data on the selected tracks. Choose a focused view for details or change Tracks.";
   display:block; color:#b3c6de; font-size:11px; padding:6px;
 }
@@ -260,13 +236,7 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 #timelineOverlay .overlay-heading button, #trackView, #laneMetric, #focusRole { min-height: 24px; padding: 2px 7px; font-size: 11px; }
 #trackCursor { text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
 #timelineOverlay[data-view="economy"] > :not(.overlay-heading,#goldTimeline,#laneTimeline),
-#timelineOverlay[data-view="events"] > :is(#goldTimeline,#laneTimeline,#toneTimeline,#toneDetails),
-#timelineOverlay[data-view="outlook"] > :not(.overlay-heading,#toneTimeline,#toneDetails) { display: none; }
-#timelineOverlay:not([data-view="outlook"]) .tone-timeline { margin: 3px 0; border: 0; padding: 0; min-height: 44px; grid-template-rows: 44px; }
-#timelineOverlay:not([data-view="outlook"]) #toneHint { display: none; }
-#timelineOverlay:not([data-view="outlook"]) #toneMarkers { height: 42px; }
-#timelineOverlay:not([data-view="outlook"]) #toneMarkers text { display:none; }
-#timelineOverlay:not([data-view="outlook"]) #toneNow { font-size: 13px; }
+#timelineOverlay[data-view="events"] > :is(#goldTimeline,#laneTimeline) { display: none; }
 #timelineOverlay .track-heading { margin: 5px 0; font-size: 11px; gap: 7px; }
 #laneRows, #laneScale { font-size: 11px; color: #acbed6; }
 #laneScale { margin-left: auto; }
@@ -293,12 +263,6 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 #timelineOverlay[data-view="economy"] :is(.gold-timeline,.lane-row) { grid-template-columns: 165px minmax(0, 1fr) 72px; }
 #seekTrack { min-width: 0; position: relative; }
 #seek { display:block; margin: 0; }
-#reviewFlags { position: relative; height: 14px; margin: 0 8px; }
-.timeline.has-flags { height: 35px; }
-.review-flag { position:absolute; z-index:1; top:0; min-height: 14px; width: 13px; height:14px; padding:0; border:none; transform:translateX(-50%); background:transparent; }
-.review-flag::after { display:block; content:""; width: 9px; height: 12px; margin: 0 auto; background:#f6c86d; clip-path:polygon(0 0,100% 0,100% 100%,50% 72%,0 100%); }
-.review-flag:hover::after, .review-flag:focus-visible::after { background:#fff3ba; }
-.review-flag:hover, .review-flag:focus-visible { z-index:2; }
 @media (max-width:650px) {
   #timelineOverlay[data-view="economy"] :is(.gold-timeline,.lane-row) { grid-template-columns: 100px minmax(0,1fr) 67px; }
   #trackCursor { font-size:10px; }
@@ -327,5 +291,41 @@ input[type="range"] { accent-color: #8bb8ee; height: 15px; cursor: pointer; marg
 [data-recorder] .controls :is(button, select, input):focus-visible { outline-color: var(--ui-accent); }
 [data-recorder] .controls input { accent-color: var(--ui-accent); }
 [data-recorder] #timelinePicker label:hover { color: var(--ui-accent); }
-[data-recorder] .review-flag::after { background: var(--ui-secondary); }
-[data-recorder] .review-flag:hover::after { background: var(--ui-ink); }
+
+/* The plot and its controls share the recorder palette. Keep video captions independent. */
+[data-recorder="light"] :is(#timelineOverlay,#fightTooltip,#timelinePicker) { color-scheme: light; }
+[data-recorder] :is(#timelineOverlay,#fightTooltip,#timelinePicker,#fightList,#objectiveList,#takenList) {
+  background: var(--ui-surface); border-color: var(--ui-edge); color: var(--ui-ink);
+  scrollbar-color: var(--ui-edge) var(--ui-surface); box-shadow: 0 4px 16px #0004;
+}
+[data-recorder] #timelineOverlay > .overlay-heading {
+  background: var(--ui-raised); color: var(--ui-ink); border-color: var(--ui-edge); margin-bottom: 7px;
+}
+[data-recorder] #timelineOverlay :is(.overlay-heading button,select,.track-heading button,.fight-entry,.taken-entry,.objective-entry) {
+  color: var(--ui-ink); background: var(--ui-raised); border-color: var(--ui-edge);
+}
+[data-recorder] #timelineOverlay :is(.fight-timeline,.objective-timeline,.taken-timeline,.gold-timeline,.lane-row,.track-heading,.lane-label,
+  #fightListToggle,#objectiveListToggle,#takenListToggle,.objective-entry strong,.taken-entry strong,.fight-entry-result,.objective-inline-label),
+[data-recorder] #fightTooltip :is(.fight-card-title strong,.fight-champion-name) { color: var(--ui-ink); }
+[data-recorder] #timelineOverlay :is(.overlay-heading span,.fight-empty,.objective-empty,.taken-empty,.fight-participants,.fight-list-heading,
+  .taken-entry-time,.objective-entry-time,#laneHint,#laneScale,#laneRows,#goldScale,#goldNow[data-advantage="even"]),
+[data-recorder] #fightTooltip :is(.fight-card-time,.fight-card-note,.fight-card-legend,.fight-team-label),
+[data-recorder] #timelineOverlay[data-view="compact"]:not(:has(> :is(#fightTimeline,#objectiveTimeline,#takenTimeline,#goldTimeline,#laneTimeline):not([hidden])))::after { color: var(--ui-muted); }
+[data-recorder] #timelineOverlay :is(#fightMarkers,#objectiveMarkers,#takenMarkers):not([class$="-empty"]) {
+  background: linear-gradient(var(--ui-edge),var(--ui-edge)) center / 100% 1px no-repeat;
+}
+[data-recorder] #timelineOverlay :is(.lane-graph,#goldMarkers) { background: var(--ui-raised); color: var(--ui-muted); }
+[data-recorder] #timelineOverlay :is(#goldMarkers:not(:empty),.lane-graph)::after { background: var(--ui-ink); }
+[data-recorder] #timelineOverlay :is(#goldLabel,.call-type) { color: var(--ui-secondary); }
+[data-recorder] #timelineOverlay :is(#goldNow[data-advantage="ally"],.lane-number[data-sign="plus"],[data-outcome="win"] .fight-entry-result,[data-side="ally"] strong),
+[data-recorder] #fightTooltip [data-side="ally"] .fight-team-label { color: var(--ui-success); }
+[data-recorder] #timelineOverlay :is(#goldNow[data-advantage="enemy"],.lane-number[data-sign="minus"],[data-outcome="loss"] .fight-entry-result,[data-side="enemy"] strong),
+[data-recorder] #fightTooltip [data-side="enemy"] .fight-team-label { color: var(--ui-error); }
+[data-recorder] #timelineOverlay :is(.overlay-heading button,select,.lane-label,#goldLabel,.fight-entry,.taken-entry,.objective-entry,
+  #takenListToggle,#objectiveListToggle,#fightListToggle):is(:enabled:hover,[aria-expanded="true"],[aria-current="true"]) {
+  border-color: var(--ui-accent); background: var(--ui-hover); color: var(--ui-accent);
+}
+[data-recorder] #timelineOverlay :is(.taken-marker,.objective-marker,.fight-marker)[aria-current="true"] { outline: 2px solid var(--ui-accent); }
+[data-recorder] #timelineOverlay :focus-visible { outline-color: var(--ui-accent); }
+[data-recorder] #timelineOverlay .lane-row { margin-block: 5px; }
+[data-recorder] #timelineOverlay .track-heading { border-top: 1px solid var(--ui-edge); margin-top: 8px; padding-top: 7px; }

@@ -9,6 +9,7 @@ public partial class Form1
 {
     private ToolStripMenuItem? exportReportMenuItem;
     private ToolStripMenuItem? shareScorecardMenuItem;
+    private ToolStripMenuItem? reprocessTranscriptMenuItem;
     private bool exportingReport;
     private bool sharingScorecard;
     private (TranscriptMatch Hit, bool Play)? pendingSearchResult;
@@ -36,6 +37,13 @@ public partial class Form1
         };
         shareScorecardMenuItem.Click += async (_, _) => await ShareScorecardAsync();
         recordingActionsMenu.Items.Insert(recordingActionsMenu.Items.IndexOf(exportReportMenuItem) + 1, shareScorecardMenuItem);
+        reprocessTranscriptMenuItem = new ToolStripMenuItem("Reprocess saved transcript")
+        {
+            ToolTipText = "Rebuild cleanup and speaker analysis from saved words using the current SpellMapper setting. Skips Whisper.",
+            Enabled = false,
+        };
+        reprocessTranscriptMenuItem.Click += async (_, _) => await RunTranscriptAsync(savedOnly: true);
+        recordingActionsMenu.Items.Insert(recordingActionsMenu.Items.IndexOf(shareScorecardMenuItem) + 1, reprocessTranscriptMenuItem);
         if (editTeamNamesMenuItem != null)
         {
             var menu = recordingActionsMenu.Items;
@@ -135,7 +143,7 @@ public partial class Form1
                 try
                 {
                     if (await CommsAnalysisCache.GetAsync(path, GetTranscriptOutputPath(path), () => ReadTranscriptAsync(path),
-                        settings.CallDetectionEnabled, settings.Emotion.Enabled, token) is { } report)
+                        settings.CallDetectionEnabled, token) is { } report)
                         GameAnalysis.AttachComms(data, path, report);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

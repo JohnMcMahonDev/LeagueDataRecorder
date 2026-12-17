@@ -3,12 +3,11 @@
   const $ = id => document.getElementById(id);
   const video = $("video"), audio = $("audio");
   const state = { media: null, cues: [], prefixEnds: [], cardKey: "", captions: true,
-    reviewBookmarks: [], reviewKey: "", hoverTime: null, laneValues: [], lastEconomyKey: "",
+    hoverTime: null, laneValues: [], lastEconomyKey: "",
     fights: [], visibleFights: [], fightLayoutKey: "", activeFight: null, fightHover: null, fightHoverTimer: null,
     objectiveCalls: [], visibleObjectives: [], objectiveLayoutKey: "", objectiveRevision: 0, activeObjectiveKey: "", selectedObjective: "",
     objectiveEvents: [], visibleTaken: [], takenLayoutKey: "", takenRevision: 0, takenStatus: "", activeTaken: "",
-    timelineSelection: ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"], timelinesVisible: false, gold: [], goldStatus: "", goldLayoutKey: "", goldMaxGap: 15, goldInterpolate: false, toneVisible: [],
-    tone: [], toneStatus: "", toneWindowSeconds: 20, toneSmoothingSeconds: 60, toneAudioShift: 0, toneRevision: 0, toneLayoutKey: "", activeTone: null,
+    timelineSelection: ["fights", "calls", "objectives", "gold", "lanes"], timelinesVisible: false, gold: [], goldStatus: "", goldLayoutKey: "", goldMaxGap: 15, goldInterpolate: false,
     laneRevision: 0, lanes: [], laneStatus: "", laneMaxGap: 105, laneLayoutKey: "",
     offset: 0, audioCorrection: 0, captionAudioShift: 0, audioBuffering: false, muted: false, volume: .8, rate: 1, playing: false, buffering: false,
     loading: false, mediaFailed: false, movingHost: false, fullscreen: false, pendingSeek: null, frame: null, captionStatus: "",
@@ -54,9 +53,8 @@
     renderObjectiveTimeline();
     highlightObjectiveCall();
     renderTakenTimeline(); highlightTaken();
-    renderToneTimeline(); highlightTone();
     renderGoldTimeline(); highlightGold();
-    renderLaneTimeline(); updateEconomy(); renderReviewFlags();
+    renderLaneTimeline(); updateEconomy();
     renderLoading();
   }
   function closeFightList(returnFocus = false) {
@@ -309,13 +307,19 @@
         speaker: typeof c.speaker === "string" && c.speaker.trim() ? c.speaker : "Unassigned",
         champion: typeof c.champion === "string" ? c.champion : "",
         role: ["top", "jungle", "mid", "adc", "support", "coach", "overlap"].includes(c.role) ? c.role : "unknown",
-        callKind: c.category === "Summoner" ? "summoner" : c.category === "Jungle <15:00" ? "tracking" : "objective"
+        callKind: c.callKind === "missing_warning" ? "missing" : ({
+          Summoner: "summoner", "Jungle <15:00": "tracking", Ultimate: "ultimate",
+          Roam: "roam", Timer: "timer", Ability: "ability"
+        })[c.category] || "objective"
       })).sort((a, b) => a.start - b.start);
     state.objectiveRevision++; state.activeObjectiveKey = "";
     if (!state.objectiveCalls.some(c => c.id === state.selectedObjective)) state.selectedObjective = "";
     closeObjectiveList(); renderObjectiveTimeline(); highlightObjectiveCall();
   }
-  const callType = cue => ({ summoner: "Summoner spell", tracking: "Tracking", objective: "Objective call" }[cue.callKind] || "Objective call");
+  const callType = cue => (cue.uncertain ? "Check · " : "") + ({
+    summoner: "Summoner spell", tracking: "Tracking", objective: "Objective call", roam: "Roam",
+    missing: "Missing", ultimate: "Ultimate", ability: "Basic ability", timer: "Objective timer"
+  }[cue.callKind] || "Objective call");
   const objectiveVideoTime = cue => cue.start + state.captionAudioShift + state.offset + (state.media?.video ? totalAudioOffset() : 0);
   function jumpToObjective(cue) {
     hideFightTooltip(); closeFightList();
@@ -352,7 +356,7 @@
     const open = marker.getAttribute("aria-expanded") !== "true";
     closeObjectiveList();
     if (!open) return;
-    closeTakenList(); closeFightList(); hideFightTooltip(); closeToneDetails();
+    closeTakenList(); closeFightList(); hideFightTooltip();
     const ids = new Set(calls.map(c => c.id));
     for (const entry of $("objectiveList").querySelectorAll("[data-objective]")) entry.hidden = !ids.has(entry.dataset.objective);
     $("objectiveList").querySelector(".fight-list-heading").textContent = `${calls.length} grouped calls · choose a call to jump to its timestamp`;
@@ -573,157 +577,16 @@
     controls(); renderCaptions(true);
   }
   function unload(element) { element.pause(); element.removeAttribute("src"); element.load(); }
-  function closeToneDetails() {
-    $("toneDetails").hidden = true;
-    $("toneToggle").setAttribute("aria-expanded", "false");
-  }
-  const toneVideoTime = seconds => seconds + state.toneAudioShift + (state.media?.video ? totalAudioOffset() : 0);
-  const toneScore = value => Math.round(clamp(value, 0, 1) * 100);
-  function toneDescription(cue) {
-    return `${time(Math.max(0, toneVideoTime(cue.start)))}–${time(Math.max(0, toneVideoTime(cue.end)))} · Team Outlook ${toneScore(cue.valence)}/100` +
-      ` · ${state.toneSmoothingSeconds}s rolling average · ${state.toneWindowSeconds}s audio context (estimated vocal tone)`;
-  }
-  function prepareTone(tone, audioShift) {
-    state.toneAnalyzed = finite(tone?.durationSeconds) && tone.durationSeconds > 0;
-    const unique = new Map();
-    for (const cue of Array.isArray(tone?.segments) ? tone.segments : [])
-      if (cue && finite(cue.start) && finite(cue.end) && cue.end > cue.start && finite(cue.valence))
-        unique.set(`${cue.start}:${cue.end}`, { ...cue, valence: clamp(cue.valence, 0, 1) });
-    state.tone = [...unique.values()].sort((a, b) => a.start - b.start || a.end - b.end);
-    state.toneWindowSeconds = Number.isInteger(tone?.windowSeconds) && tone.windowSeconds >= 5 && tone.windowSeconds <= 60 ? tone.windowSeconds : 20;
-    state.toneSmoothingSeconds = Number.isInteger(tone?.smoothingSeconds) && tone.smoothingSeconds > 0 ? tone.smoothingSeconds : 60;
-    state.toneStatus = typeof tone?.status === "string" ? tone.status : "Select Transcribe to add team Outlook.";
-    state.toneAudioShift = finite(audioShift) ? audioShift : 0;
-    state.toneRevision++; state.toneLayoutKey = ""; state.activeTone = null;
-    $("toneStatus").textContent = state.toneStatus;
-    $("toneReadout").textContent = "Hover or focus a window for the team's smoothed Outlook. Click to listen.";
-    $("toneHint").textContent = "0–100 · 60s rolling average · silence returns to 50 · click to seek";
-    renderToneTimeline(); highlightTone();
-  }
-  function toneColor(value) {
-    const v = clamp(value, 0, 1), low = [191, 121, 135], middle = [140, 158, 170], high = [94, 184, 162];
-    const from = v < .5 ? low : middle, to = v < .5 ? middle : high, mix = v < .5 ? v * 2 : (v - .5) * 2;
-    return `rgb(${from.map((x, i) => Math.round(x + (to[i] - x) * mix)).join(",")})`;
-  }
-  // Shape-preserving cubic interpolation keeps every observed high/low point
-  // and cannot overshoot the neighboring measurements like a generic spline.
-  function outlookCurve(source) {
-    // Clipping a shifted recording can put several points at the same pixel.
-    // Collapse them before calculating slopes so SVG never receives NaN/Infinity.
-    const points = [];
-    for (const point of source.filter(p => finite(p.x) && finite(p.y)).sort((a, b) => a.x - b.x)) {
-      if (points.length && point.x - points.at(-1).x < .000001) points[points.length - 1] = point;
-      else points.push(point);
-    }
-    if (!points.length) return "";
-    if (points.length === 1) return `M${points[0].x},${points[0].y}`;
-    const slopes = points.slice(1).map((p, i) => (p.y - points[i].y) / (p.x - points[i].x));
-    const tangents = points.map((p, i) => i === 0 ? slopes[0] : i === points.length - 1 ? slopes.at(-1) :
-      slopes[i - 1] * slopes[i] <= 0 ? 0 : 2 / (1 / slopes[i - 1] + 1 / slopes[i]));
-    for (let i = 0; i < slopes.length; i++) {
-      if (slopes[i] === 0) { tangents[i] = tangents[i + 1] = 0; continue; }
-      const a = tangents[i] / slopes[i], b = tangents[i + 1] / slopes[i], norm = a * a + b * b;
-      if (norm > 9) { const factor = 3 / Math.sqrt(norm); tangents[i] = factor * a * slopes[i]; tangents[i + 1] = factor * b * slopes[i]; }
-    }
-    let d = `M${points[0].x},${points[0].y}`;
-    for (let i = 0; i < points.length - 1; i++) {
-      const a = points[i], b = points[i + 1], step = (b.x - a.x) / 3;
-      d += ` C${a.x + step},${a.y + tangents[i] * step} ${b.x - step},${b.y - tangents[i + 1] * step} ${b.x},${b.y}`;
-    }
-    return d;
-  }
-  function outlookSilence(cues, length) {
-    if (length <= 0) return [];
-    if (!cues.length) return state.toneAnalyzed ? [{ start: 0, end: length }] : [];
-    const gaps = [];
-    let end = 0;
-    for (const cue of cues) {
-      const start = clamp(toneVideoTime(cue.start), 0, length);
-      if (start > end) gaps.push({ start: end, end: start });
-      end = Math.max(end, clamp(toneVideoTime(cue.end), 0, length));
-    }
-    if (end < length) gaps.push({ start: end, end: length });
-    return gaps;
-  }
-  function outlookPlotPoints(cues, length, width) {
-    const y = value => 9 + (1 - clamp(value, 0, 1)) * 86;
-    const points = outlookSilence(cues, length).flatMap(gap => [
-      { x: gap.start / length * width, y: y(.5) }, { x: gap.end / length * width, y: y(.5) }
-    ]);
-    for (const cue of cues) points.push({ x: cue.plotTime / length * width, y: y(cue.valence) });
-    if (cues.length) {
-      if (toneVideoTime(cues[0].start) <= 0) points.push({ x: 0, y: y(cues[0].valence) });
-      if (toneVideoTime(cues.at(-1).end) >= length) points.push({ x: width, y: y(cues.at(-1).valence) });
-    }
-    return points;
-  }
   function svgElement(tag, attributes = {}) {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
     return node;
   }
-  function renderToneTimeline() {
-    const shown = hasMedia() && timelineVisible("outlook"); $("toneTimeline").hidden = !shown;
-    if (!shown) { closeToneDetails(); $("toneMarkers").replaceChildren(); $("toneNow").textContent = "—"; state.toneLayoutKey = ""; return; }
-    const length = duration(), width = $("toneMarkers").clientWidth;
-    const key = `${state.toneRevision}:${length}:${width}:${state.toneAudioShift}:${state.media?.audioOffset}:${state.audioCorrection}`;
-    if (key === state.toneLayoutKey) return; state.toneLayoutKey = key;
-    state.toneVisible = state.tone.filter(c => toneVideoTime(c.end) > 0 && toneVideoTime(c.start) < length)
-      .map((c, id) => ({ ...c, id, plotTime: clamp(toneVideoTime((c.start + c.end) / 2), 0, length) }));
-    $("toneBaseline").textContent = `Team Outlook · ${state.toneSmoothingSeconds}s rolling average · ${state.toneWindowSeconds}s audio context · fixed 0–100 scale`;
-    $("toneMarkers").replaceChildren();
-    $("toneMarkers").setAttribute("aria-valuemin", "0"); $("toneMarkers").setAttribute("aria-valuemax", String(length));
-    if ((!state.toneVisible.length && !state.toneAnalyzed) || width <= 0 || length <= 0) {
-      const empty = document.createElement("span"); empty.className = "tone-empty"; empty.textContent = "No team Outlook estimate"; empty.title = state.toneStatus;
-      $("toneMarkers").append(empty); state.activeTone = null; return;
-    }
-    const height = 104, top = 9, span = 86;
-    const chart = svgElement("svg", { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", "aria-hidden": "true" });
-    const defs = svgElement("defs"), gradient = svgElement("linearGradient", { id: "outlookGradient", gradientUnits: "userSpaceOnUse", x1: 0, y1: top, x2: 0, y2: top + span });
-    for (const [offset, color] of [["0%", "#73d7ad"], ["50%", "#a5b5c9"], ["100%", "#f08d9e"]]) gradient.append(svgElement("stop", { offset, "stop-color": color }));
-    defs.append(gradient); chart.append(defs);
-    for (const value of [0, .5, 1]) {
-      const y = top + (1 - value) * span;
-      chart.append(svgElement("path", { d: `M0,${y} H${width}`, stroke: value === .5 ? "#718196" : "#405064", "stroke-opacity": .6, "stroke-dasharray": "3 5" }));
-      const label = svgElement("text", { x: 3, y: y - 2, fill: "#8d9db2", "font-size": 9 }); label.textContent = String(value * 100); chart.append(label);
-    }
-    const d = outlookCurve(outlookPlotPoints(state.toneVisible, length, width));
-    chart.append(svgElement("path", { id: "outlookLine", d, fill: "none", stroke: "url(#outlookGradient)",
-      "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
-    chart.append(svgElement("circle", { id: "outlookActivePoint", r: 3, fill: "#dce9f4", opacity: 0 }));
-    chart.append(svgElement("path", { id: "outlookPlayhead", d: `M0,0 V${height}`, stroke: "#ecf5ff", "stroke-width": 1, opacity: .75 }));
-    $("toneMarkers").append(chart); state.activeTone = null;
-  }
-  function nearestOutlook(videoTime) {
-    return state.toneVisible.find(c => toneVideoTime(c.start) <= videoTime && toneVideoTime(c.end) > videoTime) ?? null;
-  }
-  function highlightTone() {
-    if (!hasMedia()) return;
-    const now = master().currentTime, width = $("toneMarkers").clientWidth;
-    const cursor = $("outlookPlayhead");
-    if (cursor && duration() > 0) cursor.setAttribute("transform", `translate(${clamp(now / duration(), 0, 1) * width},0)`);
-    $("toneMarkers").setAttribute("aria-valuenow", String(now));
-    const cue = state.toneVisible.find(c => toneVideoTime(c.start) <= now && toneVideoTime(c.end) > now);
-    const id = cue?.id ?? -1; if (state.activeTone === id) return; state.activeTone = id;
-    const silence = state.toneAnalyzed || state.tone.length > 0;
-    $("toneNow").textContent = cue ? String(toneScore(cue.valence)) : silence ? "50" : "—";
-    $("toneNow").title = cue ? toneDescription(cue) : silence ? "Silence · neutral display (excluded from team average)" : state.toneStatus;
-    $("toneMarkers").setAttribute("aria-valuetext", cue ? toneDescription(cue) : silence ? "Silence, neutral 50" : "No measured speech at this time");
-    const point = $("outlookActivePoint");
-    if (point) {
-      point.setAttribute("opacity", cue ? "1" : "0");
-      if (cue) {
-        point.setAttribute("cx", String(cue.plotTime / duration() * width));
-        point.setAttribute("cy", String(9 + (1 - cue.valence) * 86));
-        point.setAttribute("fill", toneColor(cue.valence));
-      }
-    }
-  }
   function toggleTimelines(show = $("timelineOverlay").hidden) {
     state.timelinesVisible = show;
     $("timelineOverlay").hidden = !show || !hasMedia();
     $("timelineToggle").setAttribute("aria-expanded", String(show));
-    if (!show) { closeFightList(); closeObjectiveList(); closeTakenList(); closeToneDetails(); hideFightTooltip(); }
+    if (!show) { closeFightList(); closeObjectiveList(); closeTakenList(); hideFightTooltip(); }
     else { state.laneLayoutKey = ""; renderFightTimeline(); controls(); }
     savePlayerPreferences();
   }
@@ -761,18 +624,18 @@
       const graph = document.createElement("button"); graph.type = "button"; graph.className = "lane-graph";
       graph.setAttribute("aria-label", `${role} ${metric} difference; click to seek. Scale −${Math.ceil(max)} to +${Math.ceil(max)}`);
       const svg = svgNode("svg", {viewBox:"0 0 1000 46",preserveAspectRatio:"none","aria-hidden":"true"});
-      svg.append(svgNode("line",{x1:0,x2:1000,y1:23,y2:23,stroke:"#556477","stroke-width":1}));
+      svg.append(svgNode("line",{x1:0,x2:1000,y1:23,y2:23,stroke:"var(--ui-edge, #556477)","stroke-width":1}));
       const samples = lane?.samples || [];
       const x = s => s.start / length * 1000, y = v => 23 - v / max * 21;
       for (let i=0;i<samples.length;i++) {
         const a=samples[i], b=samples[i+1];
-        if (finite(a[metric]) && a.start>=0 && a.start<=length) svg.append(svgNode("circle",{cx:x(a),cy:y(a[metric]),r:2,fill:a[metric]>=0?"#84dfb4":"#f19bab"}));
+        if (finite(a[metric]) && a.start>=0 && a.start<=length) svg.append(svgNode("circle",{cx:x(a),cy:y(a[metric]),r:2,fill:a[metric]>=0?"var(--ui-success, #84dfb4)":"var(--ui-error, #f19bab)"}));
         if (!b || !finite(a[metric]) || !finite(b[metric]) || b.start-a.start>state.laneMaxGap) continue;
         const line = (x1,y1,x2,y2,color) => svg.append(svgNode("line",{x1,y1,x2,y2,stroke:color,"stroke-width":1.8}));
         if (a[metric]*b[metric]<0) {
           const cross=x(a)+(x(b)-x(a))*(-a[metric])/(b[metric]-a[metric]);
-          line(x(a),y(a[metric]),cross,23,a[metric]>0?"#84dfb4":"#f19bab"); line(cross,23,x(b),y(b[metric]),b[metric]>0?"#84dfb4":"#f19bab");
-        } else line(x(a),y(a[metric]),x(b),y(b[metric]),(a[metric]+b[metric])>=0?"#84dfb4":"#f19bab");
+          line(x(a),y(a[metric]),cross,23,a[metric]>0?"var(--ui-success, #84dfb4)":"var(--ui-error, #f19bab)"); line(cross,23,x(b),y(b[metric]),b[metric]>0?"var(--ui-success, #84dfb4)":"var(--ui-error, #f19bab)");
+        } else line(x(a),y(a[metric]),x(b),y(b[metric]),(a[metric]+b[metric])>=0?"var(--ui-success, #84dfb4)":"var(--ui-error, #f19bab)");
       }
       graph.append(svg);
       const value = document.createElement("span"); value.className = "lane-number";
@@ -795,8 +658,8 @@
     if (overlay.dataset.view !== "economy") $("focusRole").value = "";
     overlay.classList.toggle("focus-lane", Boolean($("focusRole").value));
     overlay.scrollTop = 0;
-    closeFightList(); closeObjectiveList(); closeTakenList(); closeToneDetails(); hideFightTooltip();
-    state.laneLayoutKey = state.goldLayoutKey = state.toneLayoutKey = "";
+    closeFightList(); closeObjectiveList(); closeTakenList(); hideFightTooltip();
+    state.laneLayoutKey = state.goldLayoutKey = "";
     state.hoverTime = null; renderFightTimeline(); controls();
   }
   function pointerTime(event) {
@@ -829,31 +692,6 @@
       row.value.textContent = delta === null ? "—" : goldText(delta);
       row.value.dataset.sign = delta > 0 ? "plus" : delta < 0 ? "minus" : "zero";
     }
-  }
-  function setReviewFlags(bookmarks) {
-    state.reviewBookmarks = Array.isArray(bookmarks) ? bookmarks.filter(mark => finite(mark.start)) : [];
-    state.reviewKey = ""; renderReviewFlags();
-  }
-  function renderReviewFlags() {
-    const flags = $("reviewFlags"), length = duration();
-    const key = [timelineVisible("review"),length,state.captionAudioShift,state.offset,state.audioCorrection,state.media?.audioOffset].join("|");
-    if (key === state.reviewKey) return;
-    state.reviewKey = key; flags.replaceChildren();
-    if (hasMedia() && length > 0 && timelineVisible("review")) {
-      for (const mark of state.reviewBookmarks) {
-        const at = objectiveVideoTime(mark);
-        if (at < 0 || at > length) continue;
-        const flag = document.createElement("button");
-        flag.type = "button"; flag.className = "review-flag";
-        flag.title = time(at) + " · Possible conflicting calls · " + mark.text;
-        flag.setAttribute("aria-label", flag.title);
-        flag.style.left = at/length*100 + "%";
-        flag.addEventListener("click", () => seekComms(Math.max(0, mark.start-3)));
-        flags.append(flag);
-      }
-    }
-    flags.hidden = !flags.childElementCount;
-    $("seekTrack").closest(".timeline").classList.toggle("has-flags", !flags.hidden);
   }
   const clipTime = n => { const m=Math.floor(n/60); return `${m}:${(n-m*60).toFixed(1).padStart(4,"0")}`; };
   function parseClipTime(text) {
@@ -897,7 +735,6 @@
     switch (name) {
       case "fights": return state.fights.length > 0;
       case "objectives": return state.objectiveEvents.length > 0;
-      case "outlook": return state.tone.length > 0 || state.toneAnalyzed;
       case "gold": return state.gold.length > 0;
       case "lanes": return state.lanes.length > 0;
       default: return true;
@@ -940,13 +777,13 @@
     const max = Math.max(1, ...samples.map(c => Math.abs(c.advantage))), ns = "http://www.w3.org/2000/svg";
     $("goldScale").textContent = "±" + Math.ceil(max).toLocaleString();
     const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${width} 38`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("aria-hidden", "true");
-    const zero = document.createElementNS(ns, "path"); zero.setAttribute("d", `M0,19 H${width}`); zero.setAttribute("stroke", "#697787"); zero.setAttribute("stroke-width", "1"); svg.append(zero);
+    const zero = document.createElementNS(ns, "path"); zero.setAttribute("d", `M0,19 H${width}`); zero.setAttribute("stroke", "var(--ui-edge, #697787)"); zero.setAttribute("stroke-width", "1"); svg.append(zero);
     for (let i = 0; i < samples.length; i++) {
       const c = samples[i], x = c.start / length * width;
       if (state.goldInterpolate) {
         const next = samples[i + 1];
         if (!next || next.start - c.start > state.goldMaxGap) {
-          svg.append(svgElement("circle", { cx: x, cy: 19 - c.advantage / max * 16, r: 1.8, fill: c.advantage >= 0 ? "#72d7a4" : "#ed8c9b" })); continue;
+          svg.append(svgElement("circle", { cx: x, cy: 19 - c.advantage / max * 16, r: 1.8, fill: c.advantage >= 0 ? "var(--ui-success, #72d7a4)" : "var(--ui-error, #ed8c9b)" })); continue;
         }
         const pieces = [{ x, value: c.advantage }];
         const right = next.start / length * width;
@@ -954,7 +791,7 @@
         pieces.push({ x: right, value: next.advantage });
         for (let j = 0; j < pieces.length - 1; j++) {
           const a = pieces[j], b = pieces[j + 1], y1 = 19 - a.value / max * 16, y2 = 19 - b.value / max * 16;
-          const color = a.value + b.value >= 0 ? "#72d7a4" : "#ed8c9b";
+          const color = a.value + b.value >= 0 ? "var(--ui-success, #72d7a4)" : "var(--ui-error, #ed8c9b)";
           svg.append(svgElement("path", { d: `M${a.x},19 V${y1} L${b.x},${y2} V19 Z`, fill: color, opacity: .25 }),
             svgElement("path", { d: `M${a.x},${y1} L${b.x},${y2}`, fill: "none", stroke: color, "stroke-width": 1.8 }));
         }
@@ -962,7 +799,7 @@
       }
       const end = Math.min(length, samples[i + 1]?.start ?? length, c.start + state.goldMaxGap);
       if (end <= c.start) continue;
-      const right = end / length * width, y = 19 - c.advantage / max * 16, color = c.advantage > 0 ? "#72d7a4" : c.advantage < 0 ? "#ed8c9b" : "#99a8bb";
+      const right = end / length * width, y = 19 - c.advantage / max * 16, color = c.advantage > 0 ? "var(--ui-success, #72d7a4)" : c.advantage < 0 ? "var(--ui-error, #ed8c9b)" : "var(--ui-muted, #99a8bb)";
       const fill = document.createElementNS(ns, "path"); fill.setAttribute("d", `M${x},19 V${y} H${right} V19 Z`); fill.setAttribute("fill", color); fill.setAttribute("opacity", ".25");
       const line = document.createElementNS(ns, "path"); line.setAttribute("d", `M${x},${y} H${right}`); line.setAttribute("stroke", color); line.setAttribute("stroke-width", "1.8");
       svg.append(fill, line);
@@ -992,13 +829,11 @@
     pause();
     state.loading = false; state.mediaFailed = false;
     state.media = null; state.cues = []; state.prefixEnds = []; state.cardKey = "";
-    state.reviewBookmarks = []; state.reviewKey = ""; state.hoverTime = null; state.laneValues = [];
+    state.hoverTime = null; state.laneValues = [];
     state.fights = [];
     state.lanes = []; state.laneLayoutKey = "";
     $("clipPanel").hidden = true;
-    state.gold = []; state.goldLayoutKey = ""; state.toneVisible = []; closeTimelinePicker();
-    state.tone = []; state.toneAnalyzed = false; state.toneStatus = ""; state.toneLayoutKey = ""; state.activeTone = null;
-    closeToneDetails();
+    state.gold = []; state.goldLayoutKey = ""; closeTimelinePicker();
     state.objectiveEvents = []; state.visibleTaken = []; state.takenStatus = ""; state.takenLayoutKey = ""; state.activeTaken = "";
     state.objectiveCalls = []; state.objectiveLayoutKey = ""; state.activeObjectiveKey = ""; state.selectedObjective = "";
     state.pendingSeek = null; state.captionStatus = ""; state.buffering = false;
@@ -1225,6 +1060,12 @@
     if (state.frame === null) state.frame = requestAnimationFrame(tick);
     syncAudio(true); regularStatus();
   }
+  function playExample(seconds) {
+    if (!hasMedia() || !finite(seconds)) return;
+    if (state.playing) pause();
+    seekMedia(Math.max(0, seconds));
+    togglePlay();
+  }
   function seekMedia(seconds) {
     if (!hasMedia() || !finite(seconds)) return;
     if (!duration()) { state.pendingSeek = Math.max(0, seconds); return; }
@@ -1257,15 +1098,14 @@
     video.playbackRate = audio.playbackRate = state.rate;
     if (data.audio) { audio.src = data.audio; audio.load(); }
     if (data.video) { video.src = data.video; video.load(); }
-    setReviewFlags(data.reviewBookmarks);
     prepareCues(data.cues);
     prepareFights(data.fights);
     prepareObjectiveCalls(data.objectiveCalls);
     prepareTaken(data.objectiveEvents, data.objectiveEventStatus);
-    prepareTone(data.tone, data.toneAudioShift);
     prepareGold(data.gold);
     prepareLanes(data.lanes);
-    if (finite(data.videoSeek)) seekMedia(data.videoSeek);
+    if (finite(data.example)) playExample(data.example);
+    else if (finite(data.videoSeek)) seekMedia(data.videoSeek);
     else if (finite(data.seek)) seekComms(data.seek);
     regularStatus();
     if (!hasMedia()) status("No playable video or audio was saved for this game.");
@@ -1283,7 +1123,7 @@
     state.timelinesVisible = p.timelinesVisible === true;
     $("timelineOverlay").hidden = !state.timelinesVisible || !hasMedia();
     $("timelineToggle").setAttribute("aria-expanded", String(state.timelinesVisible));
-    state.timelineSelection = Array.isArray(p.timelines) ? p.timelines.map(t => t === "valence" ? "outlook" : t).filter(t => ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"].includes(t)) : ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"];
+    state.timelineSelection = Array.isArray(p.timelines) ? p.timelines.filter(t => ["fights", "calls", "objectives", "gold", "lanes"].includes(t)) : ["fights", "calls", "objectives", "gold", "lanes"];
     for (const box of $("timelinePicker").querySelectorAll("input")) box.checked = timelineVisible(box.value);
     state.muted = p.muted === true;
     state.captions = p.previewCommsVersion >= 1 ? p.captions !== false : true;
@@ -1301,7 +1141,7 @@
     switch (data.type) {
       case "appearance": {
         const root = document.documentElement;
-        for (const key of ["surface", "raised", "ink", "muted", "edge", "primary", "contrast", "accent", "active", "hover", "error", "secondary"]) {
+        for (const key of ["surface", "raised", "ink", "muted", "edge", "primary", "contrast", "accent", "active", "hover", "error", "secondary", "success"]) {
           const color = data.colors?.[key];
           if (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty("--ui-" + key, color);
         }
@@ -1315,14 +1155,11 @@
       case "captions":
         state.captionStatus = data.captionStatus || "";
         if (finite(data.captionAudioShift)) state.captionAudioShift = data.captionAudioShift;
-        setReviewFlags(data.reviewBookmarks);
         prepareCues(data.cues);
         if (Array.isArray(data.objectiveCalls)) prepareObjectiveCalls(data.objectiveCalls);
-        prepareTone(data.tone, data.toneAudioShift);
         renderObjectiveTimeline(); highlightObjectiveCall(); regularStatus(); break;
       case "calls":
         if (Array.isArray(data.objectiveCalls)) prepareObjectiveCalls(data.objectiveCalls);
-        if (data.tone) prepareTone(data.tone, data.toneAudioShift);
         break;
       case "timelines":
         if (state.media) {
@@ -1334,33 +1171,19 @@
       case "gold": if (state.media) { prepareGold(data.gold); } break;
       case "fights": if (state.media) { state.media.fightStatus = data.fightStatus || ""; prepareFights(data.fights); } break;
       case "pause": pause(); break;
+      case "example": playExample(data.seconds); break;
       case "seek": seekComms(data.seconds); break;
       case "fullscreen": hideFightTooltip(); state.fullscreen = Boolean(data.value); updateFullscreen(); renderCaptions(true); break;
     }
   }
   $("timelineSettings").addEventListener("click", () => {
-    const open = $("timelinePicker").hidden; closeFightList(); closeObjectiveList(); closeTakenList(); closeToneDetails(); hideFightTooltip();
+    const open = $("timelinePicker").hidden; closeFightList(); closeObjectiveList(); closeTakenList(); hideFightTooltip();
     $("timelinePicker").hidden = !open; $("timelineSettings").setAttribute("aria-expanded", String(open));
   });
   for (const box of $("timelinePicker").querySelectorAll("input")) box.addEventListener("change", () => {
     state.timelineSelection = [...$("timelinePicker").querySelectorAll("input:checked")].map(e => e.value);
-    state.fightLayoutKey = state.objectiveLayoutKey = state.takenLayoutKey = state.toneLayoutKey = state.goldLayoutKey = "";
+    state.fightLayoutKey = state.objectiveLayoutKey = state.takenLayoutKey = state.goldLayoutKey = "";
     renderFightTimeline(); controls(); savePlayerPreferences();
-  });
-  $("toneMarkers").addEventListener("pointermove", e => {
-    const rect = e.currentTarget.getBoundingClientRect(), at = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1) * duration();
-    const cue = nearestOutlook(at); const text = cue ? toneDescription(cue) : state.toneAnalyzed || state.tone.length
-      ? "Silence · neutral 50 (excluded from team average)" : "No speech estimate in this window";
-    $("toneHint").textContent = text; $("toneReadout").textContent = text;
-  });
-  $("toneMarkers").addEventListener("pointerleave", () => { $("toneHint").textContent = "0–100 · 60s rolling average · silence returns to 50 · click to seek"; });
-  $("toneMarkers").addEventListener("click", e => {
-    const rect = e.currentTarget.getBoundingClientRect(); if (rect.width > 0) seekMedia(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration());
-  });
-  $("toneMarkers").addEventListener("keydown", e => {
-    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
-      e.preventDefault(); seekMedia(e.key === "Home" ? 0 : e.key === "End" ? duration() : master().currentTime + (e.key === "ArrowLeft" ? -5 : 5));
-    }
   });
   $("goldMarkers").addEventListener("click", e => {
     if (e.detail === 0) return; // Keyboard users seek with the arrow keys.
@@ -1399,7 +1222,6 @@
   });
   document.addEventListener("click", e => {
     if (!e.target.closest("#timelinePicker,#timelineSettings")) closeTimelinePicker();
-    if (!e.target.closest("#toneDetails,#toneToggle,.tone-segment")) closeToneDetails();
     if (!e.target.closest("#fightList,#fightListToggle,#fightTooltip")) closeFightList();
     if (!e.target.closest(".fight-marker,.fight-entry,#fightListToggle,#fightTooltip")) hideFightTooltip();
     if (!e.target.closest("#objectiveList,#objectiveListToggle,.objective-marker")) closeObjectiveList();
@@ -1426,11 +1248,6 @@
     if (open) ($("takenList").querySelector("[aria-current='true']") || $("takenList").querySelector("button"))?.focus();
   });
   $("fightList").addEventListener("scroll", hideFightTooltip);
-  $("toneToggle").addEventListener("click", () => {
-    const open = $("toneDetails").hidden;
-    if (open) { closeFightList(); hideFightTooltip(); closeObjectiveList(); closeTakenList(); }
-    $("toneDetails").hidden = !open; $("toneToggle").setAttribute("aria-expanded", String(open));
-  });
   $("fightTooltip").addEventListener("pointerenter", () => {
     if (state.fightHoverTimer !== null) clearTimeout(state.fightHoverTimer);
     state.fightHoverTimer = null;
@@ -1442,7 +1259,6 @@
       if (!$("clipPanel").hidden) { $("clipPanel").hidden = true; $("clipToggle").focus(); return; }
       if (!$("timelineOverlay").hidden && $("timelinePicker").hidden) { toggleTimelines(false); return; }
       if (!$("timelinePicker").hidden) { closeTimelinePicker(); $("timelineSettings").focus(); }
-      else if (!$("toneDetails").hidden) { closeToneDetails(); $("toneToggle").focus(); }
       else if (!$("takenList").hidden) closeTakenList(true);
       else if (!$("objectiveList").hidden) closeObjectiveList(true);
       else if (!$("fightTooltip").hidden) hideFightTooltip();
@@ -1451,16 +1267,15 @@
       return;
     }
     if (!e.target.closest("input,select,textarea") && e.code === "KeyT") { e.preventDefault(); toggleTimelines(); return; }
-    if (e.target.closest("input,select,button,#toneMarkers")) return;
+    if (e.target.closest("input,select,button")) return;
     if (e.code === "Space") { e.preventDefault(); togglePlay(); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); seekMedia(master().currentTime - 5); }
     else if (e.key === "ArrowRight") { e.preventDefault(); seekMedia(master().currentTime + 5); }
     else if (e.code === "KeyF") post({ type: "fullscreen" });
   });
   document.addEventListener("visibilitychange", () => { if (document.hidden && !state.movingHost) { hideFightTooltip(); pause(); } });
-  window.addEventListener("resize", () => { hideFightTooltip(); renderFightTimeline(); renderObjectiveTimeline(); highlightObjectiveCall(); renderTakenTimeline(); highlightTaken(); renderToneTimeline(); highlightTone(); renderCaptions(true); });
+  window.addEventListener("resize", () => { hideFightTooltip(); renderFightTimeline(); renderObjectiveTimeline(); highlightObjectiveCall(); renderTakenTimeline(); highlightTaken();  renderCaptions(true); });
   new ResizeObserver(() => renderGoldTimeline()).observe($("goldMarkers"));
-  new ResizeObserver(() => { renderToneTimeline(); highlightTone(); }).observe($("toneMarkers"));
   new ResizeObserver(() => { renderTakenTimeline(); highlightTaken(); }).observe($("takenMarkers"));
   new ResizeObserver(() => renderFightTimeline()).observe($("fightMarkers"));
   new ResizeObserver(() => { renderObjectiveTimeline(); highlightObjectiveCall(); }).observe($("objectiveMarkers"));

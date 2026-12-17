@@ -10,6 +10,7 @@ internal sealed class DevelopmentTile : Control
     private readonly CoachingCard? card;
     private readonly DevelopmentPattern? pattern;
     private readonly DarkButton edit;
+    private readonly DarkButton? example;
     private readonly Font body = new("Segoe UI", 9.5F);
     private readonly Font heading = new("Segoe UI Semibold", 11F);
     private readonly Font valueFont = new("Segoe UI", 15F, FontStyle.Bold);
@@ -21,7 +22,7 @@ internal sealed class DevelopmentTile : Control
     private Rectangle priorityArea;
 
     internal DevelopmentTile(DevelopmentTrend trend, DevelopmentTarget? target, bool showChart, bool catalog,
-        Action editTarget, bool canSave, DevelopmentPattern? pattern = null)
+        Action editTarget, bool canSave, DevelopmentPattern? pattern = null, Action? play = null, string? exampleHint = null, bool exact = true)
     {
         this.trend = trend;
         this.pattern = pattern;
@@ -38,6 +39,13 @@ internal sealed class DevelopmentTile : Control
         edit = new DarkButton { Text = action, AccessibleName = action + " for " + (pattern?.Title ?? trend.Metric.Name), Enabled = canSave };
         edit.Click += (_, _) => editTarget();
         Controls.Add(edit);
+        if (play != null)
+        {
+            example = new DarkButton { Text = exact ? "Play example" : "View game", AccessibleName = exampleHint };
+            tip.SetToolTip(example, exampleHint);
+            example.Click += (_, _) => play();
+            Controls.Add(example);
+        }
         rolling = showChart ? Enumerable.Range(1, trend.Points.Length).Select(i => trend.Rolling(i).Value!.Value).ToArray() : [];
         detail = pattern?.Detail ?? $"{trend.Metric.Name}   ·   {trend.Metric.Print(trend.Current.Value)}\n{trend.Sample}   ·   {trend.Period}\n" +
             trend.Metric.Criteria() + (card == null ? "" : "\n" + card.Cue.Description) +
@@ -81,6 +89,7 @@ internal sealed class DevelopmentTile : Control
         graph = Rectangle.Empty;
         int pad = Px(14), gap = Px(5);
         int buttonWidth = Math.Max(Px(108), TextRenderer.MeasureText(edit.Text, edit.Font).Width + Px(22));
+        if (example != null) buttonWidth = Math.Max(buttonWidth, Px(132));
         int buttonHeight = Math.Max(Px(34), edit.Font.Height + Px(12));
         string value = pattern == null ? trend.Metric.Print(trend.Current.Value) : DevelopmentTrend.Games(pattern.Count);
         int side = Math.Max(Px(133), Math.Max(TextRenderer.MeasureText(Status, Font).Width,
@@ -100,6 +109,8 @@ internal sealed class DevelopmentTile : Control
         Line(value, valueFont, Accent, pad, side);
         if (pattern != null) Line("Multi-stat trend", Font, AppTheme.Muted, pad, side);
         int leftEnd = Math.Max(y - gap, pad + buttonHeight);
+        int actionHeight = example == null ? buttonHeight : 2 * buttonHeight + gap;
+        if (stacked) leftEnd = Math.Max(leftEnd, pad + actionHeight);
         y = stacked ? leftEnd + pad : pad;
         Line(Title, heading, AppTheme.Text, start, bodyWidth);
         if (pattern != null)
@@ -161,9 +172,11 @@ internal sealed class DevelopmentTile : Control
             Line("Cutoff " + (above ? "≥ " : "≤ ") + metric.Print(cutoff) + "   ·   " + trend.Comparison +
                 (goal == null ? "" : "   ·   Target " + goal.Label(metric)), Font, Accent, start, bodyWidth);
         }
-        int height = Math.Max(leftEnd, y - gap) + pad;
+        int height = Math.Max(pad + actionHeight, Math.Max(leftEnd, y - gap)) + pad;
         priorityArea = new Rectangle(0,0, stacked ? width : start - pad/2, stacked ? leftEnd+gap : height);
-        edit.SetBounds(width - pad - buttonWidth, stacked ? pad : (height - buttonHeight) / 2, buttonWidth, buttonHeight);
+        int actionY = stacked ? pad : (height - actionHeight) / 2;
+        example?.SetBounds(width - pad - buttonWidth, actionY, buttonWidth, buttonHeight);
+        edit.SetBounds(width - pad - buttonWidth, actionY + actionHeight - buttonHeight, buttonWidth, buttonHeight);
         Invalidate();
         return height;
     }
@@ -259,7 +272,7 @@ internal sealed class DevelopmentList : Panel
         arranging = true;
         try
         {
-            int gap = ThemeDrawing.Px(this, 8), top = 0;
+            int gap = ThemeDrawing.Px(this, AppTheme.Compact ? 8 : 14), top = gap / 2;
             int width = Math.Max(1, ClientSize.Width - gap);
             bool folded = false;
             foreach (Control child in Controls)

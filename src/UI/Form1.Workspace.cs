@@ -130,7 +130,7 @@ public partial class Form1
     private void BuildSessionSetup()
     {
         // Keep frequently changed match settings together above the capture options.
-        settingsPanel.Margin = new Padding(0, 0, 12, 0);
+        settingsPanel.Margin = new Padding(0, 0, 18, 0);
         settingsPanel.AutoScroll = true;
         settingsPanel.Padding = new Padding(16, 10, 16, 12);
         settingsLayout.SuspendLayout();
@@ -140,7 +140,7 @@ public partial class Form1
             settingsLayout.AutoSize = true;
             settingsLayout.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             settingsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 36, 26, 56, 62, 62, 32, 60, 25, 34, 0, 27, 38, 34, 56 })
+            foreach (int height in new[] { 40, 28, 58, 68, 64, 36, 96, 28, 36, 0, 30, 42, 38, 56 })
                 settingsLayout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, height));
 
             teamsTitle.Text = "Match details";
@@ -166,6 +166,11 @@ public partial class Form1
             var perspective = CreateRecordingPerspectiveControls();
             settingsLayout.Controls.Add(perspective, 0, 4);
             AddWorkspaceControl(settingsLayout, captureTitle, 0, 5);
+            captureLayout.RowCount = 3;
+            captureLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            captureLayout.Controls.Add(analyzeAfterSave, 0, 2);
+            captureLayout.SetColumnSpan(analyzeAfterSave, 2);
+            historyToolTip.SetToolTip(analyzeAfterSave, "Queue each saved game for stats and voice analysis. With no voice audio, only game stats are processed.");
             AddWorkspaceControl(settingsLayout, captureLayout, 0, 6);
             settingsLayout.Controls.Add(AnalysisLabel("Voice source"), 0, 7);
             voiceSourceInput.Margin = new Padding(0, 2, 6, 0);
@@ -483,7 +488,7 @@ public partial class Form1
     }
 
     private static TabPage WorkspacePage(string name) => new(name)
-    { BackColor = AppTheme.Background, Padding = Padding.Empty, Margin = Padding.Empty };
+    { BackColor = AppTheme.Background, Padding = new Padding(6, 10, 6, 6), Margin = Padding.Empty };
 
     private static DarkButton WorkspaceButton(string text, int width, bool primary = false) => new()
     {

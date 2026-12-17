@@ -102,7 +102,7 @@ internal static class SharePackage
         var sources = Directory.EnumerateFiles(gameFolder).ToDictionary(p => Path.GetFileName(p)!, p => p, StringComparer.OrdinalIgnoreCase);
         // Transcripts normally live beside Recordings, not inside the game.
         // Flatten this game's sidecars into the portable package; the existing
-        // reader already supports game-local transcripts and their role/emotion files.
+        // reader already supports game-local transcripts and their role files.
         var directory = new DirectoryInfo(gameFolder);
         if (includeGameData && directory.Parent?.Name.Equals("Recordings", StringComparison.OrdinalIgnoreCase) == true && directory.Parent.Parent is { } projectRoot)
         {

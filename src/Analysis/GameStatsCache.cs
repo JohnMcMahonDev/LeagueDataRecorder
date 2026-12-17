@@ -11,7 +11,7 @@ internal static class GameStatsCache
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path)))) + ".json"));
     internal static string Stamp(string path, (string Ally, string Enemy, string GameType) names)
     {
-        var input = new StringBuilder("stats-v8|").Append(JsonSerializer.Serialize(new[] { names.Ally, names.Enemy, names.GameType }));
+        var input = new StringBuilder("stats-v9|").Append(JsonSerializer.Serialize(new[] { names.Ally, names.Enemy, names.GameType }));
         foreach (var suffix in new[] { "_ParsedPostGameData.json", "_ParsedGameData.json", "_MatchDetails.json", "_MatchTimeline.json",
             "_DraftData.json", "_TeamNames.json", "_PostGameData.json", "_game_context.json", "_Audio_game_context.json" })
         {

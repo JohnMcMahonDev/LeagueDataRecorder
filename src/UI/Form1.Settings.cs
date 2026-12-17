@@ -10,8 +10,9 @@ public partial class Form1
     private Control? transcriptionSettingsEditor;
     private Control? analysisSettingsEditor;
     private Label? transcriptionSettingsStatus;
-    private CheckBox vadEnabledInput = null!, customDiarizationInput = null!, recordedDiarizationContextInput = null!, retryChunksInput = null!, emotionEnabledInput = null!, callDetectionInput = null!;
-    private ComboBox emotionDeviceInput = null!;
+    private CheckBox parallelInput = null!;
+    private CheckBox spellMapperInput = null!;
+    private CheckBox vadEnabledInput = null!, customDiarizationInput = null!, recordedDiarizationContextInput = null!, retryChunksInput = null!, callDetectionInput = null!;
     private bool loadingTranscriptionSettings;
 
     private void InitializeTranscriptionSettings()
@@ -63,7 +64,7 @@ public partial class Form1
             var card = new TableLayoutPanel
             {
                 Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 2, RowCount = 0, Padding = new Padding(16), Margin = new Padding(0, 0, 10, 10),
+                ColumnCount = 2, RowCount = 0, Padding = new Padding(18), Margin = new Padding(6, 6, 10, 12),
                 BackColor = AppTheme.Surface,
             };
             card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
@@ -124,7 +125,7 @@ public partial class Form1
         }
         BuildAppearance(appearance);
 
-        var asr = Card("Transcription · Whisper");
+        var asr = Card("Transcription · Whisper medium Q5");
         Number(asr, "BeamSize", "Beam size", 1, 20);
         Number(asr, "ChunkSeconds", "Chunk duration (seconds)", 1, 120);
         Number(asr, "OverlapSeconds", "Context on each side (seconds)", 0, 13);
@@ -135,6 +136,8 @@ public partial class Form1
         Number(asr, "VadPadding", "Padding on each side (ms)", 0, 60000);
         retryChunksInput = Toggle(asr, "Retry repetitive / collapsed chunks");
         Note(asr, "VAD skips windows with no detected speech. DTW limits each audio window to 28 seconds including context.");
+        parallelInput = Toggle(asr, "Run Whisper and speaker diarization together");
+        Note(asr, "Uses more memory when both models run. Turn off if GPU memory is limited. Saved speaker timings are still reused.");
         editor.Controls.Add(asr, 0, 0);
 
         var diar = Card("Diarization · NeMo");
@@ -151,6 +154,49 @@ public partial class Form1
         Note(diar, "Custom segmentation requires a NeMo build that supports all six controls. Turn it off to use runtime defaults.");
         editor.Controls.Add(diar, 1, 0);
 
+        var termCard = Card("Transcript cleanup and team vocabulary");
+        spellMapperInput = Toggle(termCard, "Correct League terms with SpellMapper");
+        Note(termCard, "Adds local ONNX suggestions to the built-in term rules. To update an existing game without running Whisper, choose More → Reprocess saved transcript.");
+        Note(termCard, "Enter one term per line, most important first. About 100 characters fit in the speech prompt. " +
+            "For a recurring mishearing, enter Rakahn = Rakan. Spelling corrections require a champion on the roster and a nearby call.");
+        var termInput = new System.Windows.Forms.TextBox
+        {
+            AccessibleName = "Team vocabulary", Multiline = true, Height = 115, Dock = DockStyle.Top,
+            Text = LocalLeagueTerms.Read(), BackColor = AppTheme.Inset, ForeColor = AppTheme.Text,
+            ScrollBars = ScrollBars.Vertical, AcceptsReturn = true
+        };
+        Wide(termCard, termInput);
+        var saveTermsButton = new DarkButton { Text = "Save vocabulary", Width = 190, Height = 36 };
+        Wide(termCard, saveTermsButton);
+        editor.Controls.Add(termCard, 0, 1);
+        editor.SetColumnSpan(termCard, 2);
+        saveTermsButton.Click += async (_, _) =>
+        {
+            saveTermsButton.Enabled = false;
+            termInput.ReadOnly = true;
+            try
+            {
+                var catalog = await LeagueAliasCatalog.LoadAsync();
+                if (IsDisposed || termInput.IsDisposed) return;
+                LocalLeagueTerms.Save(termInput.Text, catalog);
+                analysisLoadCts?.Cancel();
+                await RefreshCommsAsync(GetSelectedRecording());
+                if (!IsDisposed)
+                    MessageBox.Show(this, "Vocabulary saved. Reopen other reviews to update call detection. " +
+                        "Choose Reprocess saved transcript for corrections or Redo transcription for new speech hints.", "Team vocabulary");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (!IsDisposed) MessageBox.Show(this, ex.Message, "Team vocabulary", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                if (!termInput.IsDisposed) termInput.ReadOnly = false;
+                if (!saveTermsButton.IsDisposed) saveTermsButton.Enabled = true;
+            }
+        };
+
         var analysisScroll = new DarkSurface { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppTheme.Background };
         var analysisEditor = new TableLayoutPanel
         {
@@ -164,30 +210,13 @@ public partial class Form1
         analysisPage.Controls.Add(analysisScroll);
         var calls = Card("Comms analysis · Calls");
         callDetectionInput = Toggle(calls, "Enable call detection");
-        Note(calls, "Detect summoner spells, ultimates, tracking, objective calls and roams from saved transcripts. Turning this off skips call detection and clears calls from the analysis and video timeline. Speaking time and fight shares remain available.");
+        Note(calls, "Detect summoner spells, abilities, tracking, objective calls, timers, missing warnings and roams from saved transcripts. Turning this off skips call detection and clears calls from the analysis and video timeline. Speaking time and fight shares remain available.");
         analysisEditor.Controls.Add(calls, 0, 0);
 
-        var emotion = Card("Comms analysis · Team Outlook");
-        emotionEnabledInput = Toggle(emotion, "Enable outlook inference");
-        emotionDeviceInput = new DarkComboBox
-        {
-            AccessibleName = "Outlook inference device", DropDownStyle = ComboBoxStyle.DropDownList,
-            Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 8),
-            BackColor = AppTheme.Inset, ForeColor = AppTheme.Text, FlatStyle = FlatStyle.Flat,
-        };
-        emotionDeviceInput.Items.AddRange(["Auto · GPU with CPU fallback", "CPU only"]);
-        Wide(emotion, emotionDeviceInput);
-        Number(emotion, "EmotionGpuDevice", "GPU adapter (0 = default)", 0, int.MaxValue);
-        Number(emotion, "EmotionWindow", "Audio context window (seconds)", 5, 60);
-        Note(emotion, "First use downloads the audEERING model (CC BY-NC-SA 4.0, non-commercial). See Licenses and credits for details.");
-        Note(emotion, "Default: 20 seconds of audio per estimate. The graph averages estimates over the preceding 60 seconds to show trends, updating every 5 seconds. Silent windows stay blank and do not count as neutral outlook.");
-        Note(emotion, "Auto tries the selected Windows GPU and restarts on CPU if the GPU fails. Adapter 0 is the default display GPU; on systems with multiple GPUs, another adapter may be faster. The log shows the backend used.");
-        Note(emotion, "Changes save automatically. Transcribe updates Outlook using these settings. Turning inference off hides saved Outlook; turning it back on can reuse saved estimates.");
-        analysisEditor.Controls.Add(emotion, 0, 1);
 
         transcriptionSettingsStatus = new Label
         {
-            Text = "Changes save automatically. Analysis toggles also update the selected game.",
+            Text = "Use Save vocabulary for team terms. Other changes save automatically.",
             AutoSize = true, Dock = DockStyle.Top, ForeColor = AppTheme.Muted,
             Margin = new Padding(0, 0, 10, 16),
         };
@@ -197,15 +226,10 @@ public partial class Form1
         loadingTranscriptionSettings = true;
         SetTranscriptionInputs(transcriptionSettings);
         SetDiarizationInputs(transcriptionSettings.Diarization);
-        emotionEnabledInput.Checked = transcriptionSettings.Emotion.Enabled;
-        emotionDeviceInput.SelectedIndex = transcriptionSettings.Emotion.DeviceMode == EmotionDeviceMode.CpuOnly ? 1 : 0;
-        SetTranscriptionSettingNumber("EmotionGpuDevice", transcriptionSettings.Emotion.GpuDevice);
         callDetectionInput.Checked = transcriptionSettings.CallDetectionEnabled;
-        SetTranscriptionSettingNumber("EmotionWindow", transcriptionSettings.Emotion.WindowSeconds);
         loadingTranscriptionSettings = false;
         foreach (var input in transcriptionSettingsInputs.Values) input.ValueChanged += (_, _) => SaveTranscriptionSettings();
-        emotionDeviceInput.SelectedIndexChanged += (_, _) => SaveTranscriptionSettings();
-        foreach (var input in new[] { vadEnabledInput, customDiarizationInput, recordedDiarizationContextInput, retryChunksInput, emotionEnabledInput, callDetectionInput })
+        foreach (var input in new[] { parallelInput, spellMapperInput, vadEnabledInput, customDiarizationInput, recordedDiarizationContextInput, retryChunksInput, callDetectionInput })
             input.CheckedChanged += (_, _) => SaveTranscriptionSettings();
         UpdateTranscriptionSettingsInputs();
     }
@@ -221,6 +245,8 @@ public partial class Form1
         SetTranscriptionSettingNumber("BeamSize", settings.BeamSize);
         SetTranscriptionSettingNumber("ChunkSeconds", settings.ChunkSeconds);
         SetTranscriptionSettingNumber("OverlapSeconds", settings.OverlapSeconds);
+        parallelInput.Checked = settings.ParallelInference;
+        spellMapperInput.Checked = settings.SpellMapperEnabled;
         vadEnabledInput.Checked = settings.EnableVad;
         retryChunksInput.Checked = settings.RetryRepetitiveChunks;
         SetTranscriptionSettingNumber("VadThreshold", settings.Vad.Threshold);
@@ -246,6 +272,8 @@ public partial class Form1
         double Number(string key) => (double)transcriptionSettingsInputs[key].Value;
         return new()
         {
+            ParallelInference = parallelInput.Checked,
+            SpellMapperEnabled = spellMapperInput.Checked,
             CallDetectionEnabled = callDetectionInput.Checked,
             BeamSize = (int)Number("BeamSize"), ChunkSeconds = (int)Number("ChunkSeconds"),
             OverlapSeconds = (int)Number("OverlapSeconds"), EnableVad = vadEnabledInput.Checked,
@@ -261,12 +289,6 @@ public partial class Form1
                 MinDurationOnSeconds = Number("DiarMinOn"), MinDurationOffSeconds = Number("DiarMinOff"),
                 PadOnsetSeconds = Number("DiarPadOnset"), PadOffsetSeconds = Number("DiarPadOffset"),
             },
-            Emotion = transcriptionSettings.Emotion with
-            {
-                Enabled = emotionEnabledInput.Checked, WindowSeconds = (int)Number("EmotionWindow"),
-                DeviceMode = emotionDeviceInput.SelectedIndex == 1 ? EmotionDeviceMode.CpuOnly : EmotionDeviceMode.Auto,
-                GpuDevice = (int)Number("EmotionGpuDevice"),
-            },
             RetryRepetitiveChunks = retryChunksInput.Checked,
         };
     }
@@ -275,10 +297,7 @@ public partial class Form1
     {
         foreach (var (key, input) in transcriptionSettingsInputs)
             input.Enabled = key.StartsWith("Vad", StringComparison.Ordinal) ? vadEnabledInput.Checked
-                : key.StartsWith("Emotion", StringComparison.Ordinal) ? emotionEnabledInput.Checked
                 : !key.StartsWith("Diar", StringComparison.Ordinal) || customDiarizationInput.Checked;
-        emotionDeviceInput.Enabled = emotionEnabledInput.Checked;
-        transcriptionSettingsInputs["EmotionGpuDevice"].Enabled = emotionEnabledInput.Checked && emotionDeviceInput.SelectedIndex == 0;
     }
 
     private void SaveTranscriptionSettings()
@@ -289,8 +308,7 @@ public partial class Form1
         {
             var settings = ReadTranscriptionSettings();
             TranscribeAudio.ValidateInferenceOptions(settings.ToOptions());
-            bool analysisChanged = transcriptionSettings.CallDetectionEnabled != settings.CallDetectionEnabled
-                || transcriptionSettings.Emotion.Enabled != settings.Emotion.Enabled;
+            bool analysisChanged = transcriptionSettings.CallDetectionEnabled != settings.CallDetectionEnabled;
             transcriptionSettings = settings;
             if (analysisChanged)
             {
@@ -298,7 +316,7 @@ public partial class Form1
                 _ = RefreshCommsAsync(GetSelectedRecording());
             }
             TranscriptionSettingsPreferences.Save(settings);
-            transcriptionSettingsStatus.Text = "Settings saved. Speech changes apply the next time you transcribe a game.";
+            transcriptionSettingsStatus.Text = "Settings saved. Use Save vocabulary for team terms. Speech changes apply on the next transcription.";
             transcriptionSettingsStatus.ForeColor = SuccessText;
         }
         catch (ArgumentException ex)
@@ -486,7 +504,6 @@ public partial class Form1
         return DeviceOptions() with
         {
             DownloadOnDemand = true,
-            Emotion = settings.Emotion with { DownloadOnDemand = true },
             ExecutionProgress = new Progress<TranscriptionExecutionInfo>(info =>
             {
                 if (transcribingGamePath == gamePath && !IsDisposed && !Disposing)

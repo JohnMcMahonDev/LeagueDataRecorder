@@ -14,6 +14,7 @@ internal static class AppTheme
     internal static Color Background => Current[0];
     internal static Color Surface => Current[1];
     internal static Color Inset => Current[2];
+    internal static Color AlternateRow => Scheme == 1 ? Color.FromArgb(216, 235, 227) : Inset;
     internal static Color Raised => Current[3];
     internal static Color Border => Current[4];
     internal static Color ControlBorder => Current[5];
@@ -85,6 +86,8 @@ internal static class AppTheme
                 Style(grid.DefaultCellStyle);
                 Style(grid.RowsDefaultCellStyle);
                 Style(grid.AlternatingRowsDefaultCellStyle);
+                if (!grid.AlternatingRowsDefaultCellStyle.BackColor.IsEmpty)
+                    grid.AlternatingRowsDefaultCellStyle.BackColor = AlternateRow;
                 Style(grid.ColumnHeadersDefaultCellStyle);
                 Style(grid.RowHeadersDefaultCellStyle);
                 foreach (DataGridViewColumn column in grid.Columns)
@@ -363,20 +366,6 @@ public sealed class DarkSurface : Panel
             using var pen = new Pen(AppTheme.Border);
             e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
-    }
-}
-
-public sealed class DarkRecordingList : ListView
-{
-    public DarkRecordingList()
-    {
-        DoubleBuffered = true;
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        if (!DesignMode) AppTheme.ThemeScrollbars(this);
     }
 }
 

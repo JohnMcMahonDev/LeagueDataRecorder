@@ -158,6 +158,9 @@ public partial class Form1
         row.Controls.Add(gameSearch, 0, 0);
         row.Controls.Add(next, 1, 0);
         historyListLayout.Controls.Add(row, 0, 2);
+        int listRow = historyListLayout.GetRow(historyScrollView);
+        historyListLayout.Controls.Remove(historyScrollView);
+        historyListLayout.Controls.Add(new RecordingListHost(historyScrollView), 0, listRow);
         historyListLayout.ResumeLayout(true);
     }
 

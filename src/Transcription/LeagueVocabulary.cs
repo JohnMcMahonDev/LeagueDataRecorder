@@ -821,15 +821,12 @@ internal sealed class LeagueMatchVocabulary
             ),
             Math.Max(0, remaining - 140)
         );
-        // Put acoustically distinctive short call/camp names ahead of generic English.
-        string[] recognitionTerms = ["MIA", "Krugs", "Gromp", "raptors", "grubs", "scuttle", "pathing", "prio", "tp", "flash", "ult"];
-        AddSection(" Common: ", recognitionTerms.Concat(CommonTerms), Math.Min(155, maxCharacters - prompt.Length));
-        AddSection(
-            " Spells: ",
-            SummonerSpells.Select(s => s.Name == "Teleport" ? Format(s, 1) : s.Name),
-            Math.Min(85, maxCharacters - prompt.Length)
-        );
-        AddSection(" Extra: ", extraTerms, Math.Min(80, maxCharacters - prompt.Length));
+        AddSection(" Team: ", LocalLeagueTerms.Hints.Concat(extraTerms ?? []), 100);
+        string[] recognitionTerms = ["no flash", "ult down", "TP", "MIA", "roaming", "off vision",
+            "sums", "prio", "topside", "botside", "Krugs", "Gromp", "scuttle", "raptors", "grubs", "sweeper",
+            "drake", "Baron", "Herald", "gank", "reset", "ward", "pathing", "invade", "Smite", "cooldown"];
+        AddSection(" Calls: ", recognitionTerms.Concat(CommonTerms), 235);
+        AddSection(" Spells: ", SummonerSpells.Select(s => s.Name), 85);
         // Fairly interleave items and ability nicknames. A long item list cannot starve abilities.
         // One ability alias per champion per round, so champions later in the catalog also get space.
         var byChampion = orderedChampions

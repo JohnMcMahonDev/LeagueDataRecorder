@@ -3,7 +3,7 @@ namespace League_Data_Recorder;
 // Every point carries its own denominator. A one-fight game has less influence
 // than a ten-fight game on fight rates, but equal influence on per-game metrics.
 internal sealed record DevelopmentGame(AnalysisTeamGame Team, AnalysisPlayerGame? Player = null);
-internal sealed record DevelopmentPoint(AnalysisTeamGame Game, Measure Amount);
+internal sealed record DevelopmentPoint(AnalysisTeamGame Game, Measure Amount, AnalysisPlayerGame? Player = null);
 internal sealed record CoachingCue(double Threshold, string Title, string Description, double? HighPriority = null);
 internal enum CardKind { High, Medium, Strength }
 internal sealed record CoachingCard(CardKind Kind, CoachingCue Cue);
@@ -66,7 +66,7 @@ internal sealed class DevelopmentTrend
     internal DevelopmentTrend(DevelopmentMetric metric, IEnumerable<DevelopmentGame> games)
     {
         Metric = metric;
-        Points = games.Where(x => !x.Team.PartialStats).Select(x => new DevelopmentPoint(x.Team, metric.Read(x) ?? new()))
+        Points = games.Where(x => !x.Team.PartialStats).Select(x => new DevelopmentPoint(x.Team, metric.Read(x) ?? new(), x.Player))
             .Where(x => x.Amount.Value is double n && double.IsFinite(n))
             .OrderBy(x => x.Game.PlayedAt).ThenBy(x => x.Game.GameId, StringComparer.Ordinal).ToArray();
         Current = Rolling(Points.Length);

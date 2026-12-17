@@ -7,6 +7,7 @@ namespace League_Data_Recorder;
 // so a game with one fight never has the weight of a game with ten.
 internal sealed class TeamMoments
 {
+    public List<CoachingMoment> Examples { get; set; } = [];
     public List<FightResult> Fights { get; set; } = [];
     public List<ObjectiveResult> Control { get; set; } = [];
     public bool FightCoverage { get; set; }
@@ -186,6 +187,7 @@ internal static partial class TeamMetrics
             if (tower?.TeamId is int side && (complete || covered >= tower.GameTime))
             {
                 stats.FirstTower ??= side == own;
+                stats.Examples.Add(new("tower", tower.GameTime, side == own ? 1 : 0));
                 if (stats.FirstTower == (side == own))
                     stats.GoldBeforeFirstTower = sign * gold.Samples.LastOrDefault(s => s.GameTime < tower.GameTime && tower.GameTime - s.GameTime <= 75)?.Advantage;
             }
@@ -205,6 +207,19 @@ internal static partial class TeamMetrics
                     player.Moments.KillParticipationAfter15 =
                         (double)lateKills.Count(d => d.Killer == player || d.Assists.Contains(player)) / lateKills.Length;
                 var lost = deaths.Where(d => d.Victim == player).ToArray();
+                foreach (var d in lost)
+                {
+                    player.Moments.Examples.Add(new("deaths", d.Time));
+                    if (d.Solo == true) player.Moments.Examples.Add(new("solo", d.Time));
+                }
+                foreach (var d in picks.Where(d => d.Victim == player))
+                    player.Moments.Examples.Add(new("picked", d.Time));
+                foreach (var d in teamKills)
+                {
+                    bool joined = d.Killer == player || d.Assists.Contains(player);
+                    player.Moments.Examples.Add(new("kp", d.Time, joined ? 1 : 0));
+                    if (d.Time >= 900) player.Moments.Examples.Add(new("lateKp", d.Time, joined ? 1 : 0));
+                }
                 if (player.Deaths.HasValue ? lost.Length != player.Deaths : !complete) continue;
                 if (lost.All(d => d.Solo.HasValue || d.KillerTeam is null && killsKnown))
                     player.SoloDeaths = lost.Count(d => d.Solo == true);
@@ -215,6 +230,7 @@ internal static partial class TeamMetrics
                 var start = GoldAt(gold, baron.GameTime);
                 var end = GoldAt(gold, baron.GameTime + 180);
                 if (start is null || end is null || game.Minutes * 60 < baron.GameTime + 180) continue;
+                stats.Examples.Add(new("baron", baron.GameTime, sign * (end.Advantage - start.Advantage)));
                 stats.BaronWindows++;
                 stats.BaronSwing += sign * (end.Advantage - start.Advantage);
             }
@@ -226,6 +242,8 @@ internal static partial class TeamMetrics
                     if (objective.Kind == "grubs" && objective.GameTime - last <= 120) continue;
                     if (objective.Kind == "grubs") last = objective.GameTime;
                     if (objective.GameTime < 930) continue; // No possible post-15 pick at least 30s before this capture.
+                    foreach (var d in picks.Where(d => objective.GameTime - d.Time is >= 30 and <= 60))
+                        stats.Examples.Add(new("picks", d.Time));
                     stats.ObjectiveWindows++;
                     stats.PicksBefore += picks.Count(d => objective.GameTime - d.Time is >= 30 and <= 60);
                 }
@@ -237,7 +255,9 @@ internal static partial class TeamMetrics
                 double lastKill = f.End - 6;
                 if (!KnownAround(lastKill, lastKill + 60)) continue;
                 stats.FightWins++;
-                if (allied.Any(c => c.GameTime >= lastKill && c.GameTime <= lastKill + 60)) stats.Converted++;
+                bool converted = allied.Any(c => c.GameTime >= lastKill && c.GameTime <= lastKill + 60);
+                stats.Examples.Add(new("convert", f.Start, converted ? 1 : 0));
+                if (converted) stats.Converted++;
             }
             foreach (var lost in captures.Where(c => c.TeamId == enemy))
             {
@@ -245,12 +265,15 @@ internal static partial class TeamMetrics
                 bool trade = allied.Any(c => Math.Abs(c.GameTime - lost.GameTime) <= 60);
                 if (lost.GameTime >= 900)
                 {
+                    stats.Examples.Add(new("trade", lost.GameTime, trade ? 1 : 0));
                     stats.EnemyAfter15++;
                     if (trade) stats.Trades++;
                 }
                 if (lost.GameTime < 900 || !killsKnown) continue;
                 stats.EnemyObjectives++;
-                if (!trade && !deaths.Any(d => d.KillerTeam == own && Math.Abs(d.Time - lost.GameTime) <= 60)) stats.Unanswered++;
+                bool free = !trade && !deaths.Any(d => d.KillerTeam == own && Math.Abs(d.Time - lost.GameTime) <= 60);
+                stats.Examples.Add(new("free", lost.GameTime, free ? 1 : 0));
+                if (free) stats.Unanswered++;
             }
         }
     }
@@ -485,9 +508,14 @@ internal static partial class TeamMetrics
                 }
             }
             if (visitors.Length == 0) continue;
-            if (known.Contains(victim)) victim.GankDeaths++;
+            if (known.Contains(victim))
+            {
+                victim.GankDeaths++;
+                victim.Moments.Examples.Add(new("visited", d.Time));
+            }
             foreach (var visitor in visitors)
             {
+                visitor.Moments.Examples.Add(new("visits", d.Time));
                 visitor.Moments.Visits["Made"]++;
                 visitor.Moments.Visits["To" + place]++;
                 if (known.Contains(victim)) victim.Moments.Visits["Enemy" + visitor.Role]++;

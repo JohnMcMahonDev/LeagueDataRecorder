@@ -46,6 +46,7 @@ public static partial class TranscribeAudio
             throw new ArgumentException(
                 "The transcript output must be different from the audio recording."
             );
+        source.JsonPath = transcriptPath;
         var vocabulary = await TranscriptVocabulary
             .LoadAsync(source.AudioFile, options, log, cancellationToken)
             .ConfigureAwait(false);
@@ -59,7 +60,8 @@ public static partial class TranscribeAudio
             options,
             turns,
             vocabulary,
-            cancellationToken
+            cancellationToken,
+            log
         );
         result.JsonPath = outputPath;
         result.RttmPath = File.Exists(rttmPath) ? rttmPath : string.Empty;
@@ -90,6 +92,7 @@ public static partial class TranscribeAudio
 public sealed record TranscriptPostProcessingOptions
 {
     public bool Enabled { get; init; } = true;
+    public bool SpellMapperEnabled { get; init; } = true;
     public bool CorrectLeagueTerms { get; init; } = true;
 
     // Normalize unique match aliases using league_aliases.json. RawWords always keeps the ASR output.
@@ -113,7 +116,6 @@ public sealed record TranscriptPostProcessingOptions
     public double SentenceSpeakerCoverage { get; init; } = 0.80;
     public double SentenceSpeakerMargin { get; init; } = 0.20;
     public double SentenceEdgeToleranceSeconds { get; init; } = 0.30;
-    public bool SuggestSimilarTerms { get; init; } = true;
 
     // Null automatically uses transcript_corrections.json beside the application, if present.
     public string? CorrectionsPath { get; init; }
@@ -140,7 +142,13 @@ public readonly record struct TranscriptSpeakerTurn(double Start, double End, st
 public sealed class TranscriptPostProcessingReport
 {
     [JsonPropertyName("version")]
-    public int Version { get; init; } = 11;
+    public int Version { get; init; } = 12;
+
+    [JsonPropertyName("spellmapper_status")]
+    public string? SpellMapperStatus { get; set; }
+
+    [JsonPropertyName("spellmapper_corrections")]
+    public int SpellMapperCorrections { get; set; }
 
     [JsonPropertyName("collapsed_timing_words_repaired")]
     public int CollapsedTimingWordsRepaired { get; set; }
@@ -196,15 +204,12 @@ public sealed class TranscriptPostProcessingReport
     [JsonPropertyName("edits")]
     public List<TranscriptEdit> Edits { get; init; } = new();
 
-    [JsonPropertyName("review")]
-    public List<TranscriptReview> Review { get; init; } = new();
-
     [JsonIgnore]
     public string Summary =>
         $"Post-processing: {LeagueTermCorrections} League term correction(s), "
         + $"{LoopEntriesRemoved} loop entries removed, {SpeakerWordsInferred} speaker word(s) inferred, "
         + $"{SpeakerWordsRelabelled} speaker word(s) repaired; {UnknownWordsAfterRepair} remain unknown, "
-        + $"{UnclearSpeechSpans} unclear speech span(s) need audio review.";
+        + $"{UnclearSpeechSpans} unclear speech span(s).";
 }
 
 public sealed record TranscriptEdit(
@@ -213,14 +218,6 @@ public sealed record TranscriptEdit(
     [property: JsonPropertyName("end")] double End,
     [property: JsonPropertyName("before")] string? Before,
     [property: JsonPropertyName("after")] string? After,
-    [property: JsonPropertyName("reason")] string Reason
-);
-
-public sealed record TranscriptReview(
-    [property: JsonPropertyName("type")] string Type,
-    [property: JsonPropertyName("start")] double Start,
-    [property: JsonPropertyName("end")] double End,
-    [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("reason")] string Reason
 );
 
@@ -260,7 +257,8 @@ public static partial class TranscriptPostProcessor
         TranscriptPostProcessingOptions? options = null,
         IReadOnlyList<TranscriptSpeakerTurn>? turns = null,
         TranscriptVocabulary? vocabulary = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Action<string>? log = null
     )
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -314,16 +312,6 @@ public static partial class TranscriptPostProcessor
                     index + 1 < orderedRaw.Length
                         ? Math.Min(word.End, orderedRaw[index + 1].Start)
                         : word.End;
-                if (estimateEnd < word.End)
-                    report.Review.Add(
-                        new TranscriptReview(
-                            "estimated_timing_conflict",
-                            word.Start,
-                            word.End,
-                            word.Word.Trim(),
-                            "Fallback timing overlaps the next entry. Estimated words are bounded by the next entry to preserve decoded text order; audio alignment is needed for accurate times."
-                        )
-                    );
                 var split = SplitSegmentText(word.Word, word.Start, estimateEnd, word.Speaker);
                 foreach (var part in split)
                 {
@@ -368,13 +356,8 @@ public static partial class TranscriptPostProcessor
         // Speaker repairs may reconnect a loop whose labels were fragmented.
         if (options.RemoveLoops)
             RemoveLoops(words, options, report, cancellationToken);
-        report.UnknownWordsAfterRepair = words.Count(w => Unknown(w.Speaker) && !IsReadabilityMarker(w));
-        vocabulary ??= TranscriptVocabulary.Default();
-        vocabulary = vocabulary.ForTranscript(words);
-        if (options.CorrectLeagueTerms)
-        {
-            CorrectTerms(words, vocabulary, options, report, cancellationToken);
-        }
+        vocabulary = (vocabulary ?? TranscriptVocabulary.Default()).ForTranscript(words);
+        ApplyCorrections(words, turns ?? [], vocabulary, options, source, report, log, cancellationToken);
         report.UnknownWordsAfterRepair = words.Count(w => Unknown(w.Speaker) && !IsReadabilityMarker(w));
         report.EstimatedTimingWords = words.Count(w =>
             w.TimingSource is "segment_estimate" or "term_estimate" or "dtw_fallback_estimate" or "continuity_estimate"
@@ -385,14 +368,10 @@ public static partial class TranscriptPostProcessor
             report.Notes.Add(
                 "A name correction that changes the word count uses estimated times within the original word span."
             );
-        TranscriptOverlap.Apply(words, turns ?? [], addMissingSpeech: true,
-            duration: source.DurationSeconds, cancellationToken: cancellationToken);
-        AddReviews(words, vocabulary, options, report, cancellationToken);
-        CoalesceRepetitionReviews(report);
-        var reviewTimeline = new SpeakerTimeline(turns ?? Array.Empty<TranscriptSpeakerTurn>());
+        var coverageTimeline = new SpeakerTimeline(turns ?? Array.Empty<TranscriptSpeakerTurn>());
         report.UnknownWithoutDiarizationCoverage = words.Count(w =>
             Unknown(w.Speaker) && !IsReadabilityMarker(w)
-            && reviewTimeline.Coverage(w.Start, w.End).Count == 0);
+            && coverageTimeline.Coverage(w.Start, w.End).Count == 0);
         report.OutputEntries = words.Count;
         return new TranscriptionResult
         {
@@ -644,21 +623,6 @@ public static partial class TranscriptPostProcessor
                     )
                 )
                 {
-                    if (
-                        run.Count >= 24
-                        && !report.Review.Any(r =>
-                            r.Type == "long_repetition" && Math.Abs(r.Start - run[0].Start) < 0.01
-                        )
-                    )
-                        report.Review.Add(
-                            new TranscriptReview(
-                                "long_repetition",
-                                run[0].Start,
-                                run[^1].End,
-                                Join(run.Take(32)),
-                                "Long repeated text has plausible/uncertain timing or competing speaker labels; retained for audio review."
-                            )
-                        );
                     continue;
                 }
                 int keep = size * (duplicateWindow || size >= 8 ? 1 : options.KeepLoopRepetitions);
@@ -677,15 +641,6 @@ public static partial class TranscriptPostProcessor
                                     ? "an extreme repeated hypothesis; retry the original audio span."
                                 : "an implausible timestamp rate."
                             )
-                    )
-                );
-                report.Review.Add(
-                    new TranscriptReview(
-                        "asr_retry",
-                        run.Min(w => w.Start),
-                        run.Max(w => w.End),
-                        Join(run.Take(16)),
-                        "Repeated hypothesis shortened for readability. RawWords preserves it; re-decode this audio to recover missing speech."
                     )
                 );
                 foreach (var retained in run.Take(keep))
@@ -1076,6 +1031,22 @@ public static partial class TranscriptPostProcessor
         word.SpeakerSource = reason;
     }
 
+    // Use one working word stream. Resolve explicit rules before contextual inference,
+    // and insert gaps before building neural windows so they cannot cross missing speech.
+    private static void ApplyCorrections(List<WordResult> words, IReadOnlyList<TranscriptSpeakerTurn> turns,
+        TranscriptVocabulary vocabulary, TranscriptPostProcessingOptions options, TranscriptionResult source,
+        TranscriptPostProcessingReport report, Action<string>? log, CancellationToken cancellationToken)
+    {
+        if (options.CorrectLeagueTerms)
+            CorrectTerms(words, vocabulary, options, report, cancellationToken);
+        TranscriptOverlap.Apply(words, turns, addMissingSpeech: true,
+            duration: source.DurationSeconds, cancellationToken: cancellationToken);
+        if (options.CorrectLeagueTerms && options.SpellMapperEnabled && words.Count > 0)
+            SpellMapperStage.Apply(words, vocabulary.Match, options, source.JsonPath, report, log, cancellationToken);
+        else
+            report.SpellMapperStatus = words.Count == 0 ? "empty" : "disabled";
+    }
+
     private static void CorrectTerms(
         List<WordResult> words,
         TranscriptVocabulary vocabulary,
@@ -1088,6 +1059,9 @@ public static partial class TranscriptPostProcessor
         var aliasOwners = vocabulary.Match is null
             ? new Dictionary<string, string[]>(StringComparer.Ordinal)
             : LeagueAliasPostProcessing.AliasOwners(vocabulary.Match);
+        // Group on a permissive key. The exact possessive, phrase and context
+        // checks below still decide matches in the original longest-first order.
+        static string Bucket(string key) => key.EndsWith("'s", StringComparison.Ordinal) ? key[..^2] : key;
         var aliases = vocabulary
             .Rules.Concat(LeagueEntitySpelling.BuildRules(words, vocabulary))
             .Where(r => r.Enabled && (!r.FromAliasCatalog || options.NormalizeLeagueAliases))
@@ -1122,7 +1096,7 @@ public static partial class TranscriptPostProcessor
                 )
             )
             .OrderByDescending(a => a.Keys.Length)
-            .ToArray();
+            .ToLookup(a => Bucket(a.Keys[0]), StringComparer.Ordinal);
         var canonical = vocabulary
             .Rules.Select(r => r.Canonical)
             .Concat(vocabulary.Match?.Champions.Select(e => e.Name) ?? [])
@@ -1132,11 +1106,12 @@ public static partial class TranscriptPostProcessor
             .Select(t => Regex.Split(t.Trim(), @"\s+").Select(Key).ToArray())
             .Where(a => a.Length > 0)
             .OrderByDescending(a => a.Length)
-            .ToArray();
+            .ToLookup(a => Bucket(a[0]), StringComparer.Ordinal);
         for (int i = 0; i < words.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            int protectedLength = canonical
+            string bucket = Bucket(Key(words[i].Word));
+            int protectedLength = canonical[bucket]
                 .Where(c => CanonicalAt(words, i, c))
                 .Select(c => c.Length)
                 .FirstOrDefault();
@@ -1145,7 +1120,7 @@ public static partial class TranscriptPostProcessor
                 i += protectedLength - 1;
                 continue;
             }
-            foreach (var alias in aliases)
+            foreach (var alias in aliases[bucket])
             {
                 int n = alias.Keys.Length;
                 if (i + n > words.Count)
@@ -1177,41 +1152,27 @@ public static partial class TranscriptPostProcessor
                 }
                 if (!match)
                     continue;
+                if (alias.Rule.CatalogKind == "call spelling")
+                {
+                    var (firstCue, lastCue) = TranscriptVocabulary.LocalContext(words, i, n);
+                    if (words.GetRange(i, n).Any(w => w.OverlappingSpeech)) continue;
+                    // The alias cannot supply its own evidence, even if it contains a League term.
+                    var context = words.GetRange(firstCue, i - firstCue)
+                        .Concat(words.GetRange(i + n, lastCue - i - n))
+                        .Where(w => !w.OverlappingSpeech).Select(w => w.Word.Trim());
+                    if (!LocalLeagueTerms.Cue(string.Join(" ", context))) continue;
+                }
                 if (!GuardContextualTypo(words, i, n, alias.Alias, alias.Rule.Canonical, vocabulary))
                     continue;
                 if (alias.Targets.Length > 1)
-                {
-                    report.Review.Add(
-                        new TranscriptReview(
-                            "ambiguous_league_alias",
-                            words[i].Start,
-                            words[i + n - 1].End,
-                            Join(words.GetRange(i, n)),
-                            "Alias could mean "
-                                + string.Join(" or ", alias.Targets)
-                                + ". Retained for review."
-                        )
-                    );
                     break;
-                }
                 if (
                     alias.Rule.CatalogKind == "ability"
                     && !LeagueAliasPostProcessing.HasNounContext(words, i, n)
                 )
                     break; // Preserve verbal uses such as "I can bubble" and "we should hook".
                 if (!sameSpeaker)
-                {
-                    report.Review.Add(
-                        new TranscriptReview(
-                            "possible_league_term",
-                            words[i].Start,
-                            words[i + n - 1].End,
-                            Join(words.GetRange(i, n)),
-                            $"Possible {alias.Rule.Canonical}; phrase crosses speaker labels. Retained for review."
-                        )
-                    );
                     break;
-                }
                 bool known = vocabulary.ActiveTerms.Contains(
                     Key(alias.Rule.ContextTerm ?? alias.Rule.Canonical)
                 );
@@ -1219,18 +1180,7 @@ public static partial class TranscriptPostProcessor
                     !alias.Contextual
                     || vocabulary.HasGameCue(words, i, n);
                 if ((!known && alias.Rule.RequireEvidence) || !cue)
-                {
-                    report.Review.Add(
-                        new TranscriptReview(
-                            "possible_league_term",
-                            words[i].Start,
-                            words[i + n - 1].End,
-                            Join(words.GetRange(i, n)),
-                            $"Possible {alias.Rule.Canonical}; insufficient game context for an automatic replacement."
-                        )
-                    );
                     break;
-                }
                 var old = words.GetRange(i, n);
                 string replacement = alias.Rule.Canonical + (possessive ? "'s" : string.Empty);
                 string first = old[0].Word.Trim();
@@ -1295,125 +1245,6 @@ public static partial class TranscriptPostProcessor
                 break;
             }
         }
-    }
-
-    private static void AddReviews(
-        List<WordResult> words,
-        TranscriptVocabulary vocabulary,
-        TranscriptPostProcessingOptions options,
-        TranscriptPostProcessingReport report,
-        CancellationToken cancellationToken
-    )
-    {
-        for (int i = 0; i < words.Count; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (IsReadabilityMarker(words[i]))
-                continue;
-            if (Unknown(words[i].Speaker))
-            {
-                int end = i + 1;
-                while (
-                    end < words.Count
-                    && !IsReadabilityMarker(words[end])
-                    && Unknown(words[end].Speaker)
-                    && Close(words[end - 1], words[end], 0.65)
-                )
-                    end++;
-                report.Review.Add(
-                    new TranscriptReview(
-                        "unknown_speaker",
-                        words[i].Start,
-                        words[end - 1].End,
-                        Join(words.GetRange(i, end - i)),
-                        "Insufficient timing evidence to assign a speaker."
-                    )
-                );
-                i = end - 1;
-                continue;
-            }
-            if (words[i].OverlappingSpeech && (i == 0 || !words[i - 1].OverlappingSpeech))
-                report.Review.Add(
-                    new TranscriptReview(
-                        "overlapping_speech",
-                        words[i].Start,
-                        words[i].End,
-                        words[i].Word.Trim(),
-                        "RTTM contains simultaneous speakers. A mixed-audio word cannot be reliably attributed by text alone."
-                    )
-                );
-            if (
-                i > 0
-                && !Unknown(words[i - 1].Speaker)
-                && !Same(words[i - 1].Speaker, words[i].Speaker)
-                && Close(words[i - 1], words[i])
-                && !EndsSentence(words[i - 1])
-                && !Interjections.Contains(Key(words[i].Word))
-            )
-                report.Review.Add(
-                    new TranscriptReview(
-                        "mid_sentence_speaker_change",
-                        words[i - 1].Start,
-                        words[i].End,
-                        Join(words.Skip(Math.Max(0, i - 3)).Take(7)),
-                        "Could be a diarization error, overlap, or a real interruption; retained for review."
-                    )
-                );
-            if (!options.SuggestSimilarTerms || words[i].Probability is not double p || p >= 0.65)
-                continue;
-            string key = Key(words[i].Word);
-            if (key.Length < 4 || vocabulary.ActiveTerms.Contains(key))
-                continue;
-            var suggestionTerms = vocabulary.Match is { } match
-                ? match.Champions.Concat(match.Abilities).Concat(match.Items).Select(e => e.Name)
-                : vocabulary.SuggestionTerms;
-            var candidates = suggestionTerms.Where(t =>
-                    Key(t).Length >= 4 && OneEditApart(key, Key(t))
-                )
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(3)
-                .ToArray();
-            if (candidates.Length > 0)
-                report.Review.Add(
-                    new TranscriptReview(
-                        "possible_league_term",
-                        words[i].Start,
-                        words[i].End,
-                        words[i].Word.Trim(),
-                        "Low ASR confidence; possible: "
-                            + string.Join(", ", candidates)
-                            + ". No fuzzy replacement was applied."
-                    )
-                );
-        }
-    }
-
-    private static bool OneEditApart(string a, string b)
-    {
-        if (Math.Abs(a.Length - b.Length) > 1 || a == b)
-            return false;
-        if (a.Length > b.Length)
-            (a, b) = (b, a);
-        int i = 0,
-            j = 0,
-            errors = 0;
-        while (i < a.Length && j < b.Length)
-        {
-            if (a[i] == b[j])
-            {
-                i++;
-                j++;
-            }
-            else
-            {
-                if (++errors > 1)
-                    return false;
-                if (a.Length == b.Length)
-                    i++;
-                j++;
-            }
-        }
-        return errors + (j < b.Length ? 1 : 0) <= 1;
     }
 
     private sealed class SpeakerTimeline
@@ -1851,7 +1682,8 @@ public sealed class TranscriptVocabulary
         var match = await LeagueMatchVocabulary
             .LoadAsync(audioPath, options, log, cancellationToken)
             .ConfigureAwait(false);
-        var rules = Default().Rules.Concat(LeagueAliasPostProcessing.BuildRules(match)).ToList();
+        var rules = Default().Rules.Concat(LeagueAliasPostProcessing.BuildRules(match))
+            .Concat(LocalLeagueTerms.Rules(match)).ToList();
         string config = options.CorrectionsPath is null
             ? Path.Combine(AppContext.BaseDirectory, "transcript_corrections.json")
             : Path.GetFullPath(options.CorrectionsPath, AppContext.BaseDirectory);
@@ -2187,7 +2019,7 @@ public static partial class TranscriptPostProcessor
     private static WordResult UnclearSpeech(double start, double end) => new()
     {
         Start = start, End = end, Word = " [unclear speech]",
-        SpeakerSource = "asr_gap", TimingSource = "review_span",
+        SpeakerSource = "asr_gap", TimingSource = "speech_gap",
     };
 
     // Some hallucinations are one enormous token ("ch-ch-ch...", "hhhh...").
@@ -2220,8 +2052,6 @@ public static partial class TranscriptPostProcessor
             var w = words[i];
             if (!HasFusedRepetition(w.Word))
                 continue;
-            report.Review.Add(new("asr_retry", w.Start, w.End, w.Word.Trim()[..Math.Min(80, w.Word.Trim().Length)],
-                "Repetition inside one token. Original text is preserved in RawWords; retry this audio span."));
             if (!options.MarkUnclearSpeech)
                 continue;
             report.Edits.Add(new("fused_repetition", w.Start, w.End, w.Word, "[unclear speech]",
@@ -2362,31 +2192,6 @@ public static partial class TranscriptPostProcessor
                 && Regex.IsMatch(string.Join(' ', words.Skip(first).Take(start - first).Select(w => Key(w.Word))),
                     @"\b(?:building|build|buy|buying|bought)(?:\s+(?:a|the|another|my|early|first|like|uh|um))*\s*$", RegexOptions.CultureInvariant);
         return true;
-    }
-
-    private static void CoalesceRepetitionReviews(TranscriptPostProcessingReport report)
-    {
-        var repetitive = report
-            .Review.Where(r => r.Type is "long_repetition" or "asr_retry")
-            .OrderBy(r => r.Type, StringComparer.Ordinal)
-            .ThenBy(r => r.Start)
-            .ToArray();
-        report.Review.RemoveAll(r => r.Type is "long_repetition" or "asr_retry");
-        TranscriptReview? pending = null;
-        foreach (var r in repetitive)
-        {
-            if (pending is not null && pending.Type == r.Type && r.Start <= pending.End + 0.05)
-                pending = pending with { End = Math.Max(pending.End, r.End) };
-            else
-            {
-                if (pending is not null)
-                    report.Review.Add(pending);
-                pending = r;
-            }
-        }
-        if (pending is not null)
-            report.Review.Add(pending);
-        report.Review.Sort((a, b) => a.Start.CompareTo(b.Start));
     }
 
     internal static int FusedRepetitionEntries(IReadOnlyList<WordResult> words) =>

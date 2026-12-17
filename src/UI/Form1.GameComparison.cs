@@ -142,7 +142,6 @@ public partial class Form1
         Row("Team", "Deaths", Base(g => Team(g, p => p.Deaths)), Team(current, p => p.Deaths));
         Row("Team", "Gold", Base(g => Team(g, p => p.Gold)), Team(current, p => p.Gold));
         Row("Team", "Gold Δ @15", Base(g => g.Moments.Gold15), current?.Moments.Gold15);
-        Row("Team", "Outlook", Base(g => g.Outlook), current?.Outlook);
         foreach (string role in LaneMatchups.Roles)
         {
             if (!showAll && role != scope) continue;

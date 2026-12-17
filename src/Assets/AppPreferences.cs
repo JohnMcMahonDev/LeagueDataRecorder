@@ -50,6 +50,7 @@ internal sealed class AppPreferences
     public string AllyTeam { get; set; } = "Allies";
     public string EnemyTeam { get; set; } = "Enemies";
     public string GameType { get; set; } = GameTypes.Unspecified;
+    public bool AnalyzeAfterSave { get; set; }
     public bool RecordVideo { get; set; } = true;
     public bool UseHardwareVideoEncoding { get; set; } = true;
     public VideoRenderingSettings Rendering { get; set; } = new();
@@ -70,22 +71,19 @@ internal sealed class VideoPlayerPreferences
     public int PreviewCommsVersion { get; set; }
     public int TimelineFeaturesVersion { get; set; }
     public bool TimelinesVisible { get; set; }
-    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"];
+    public string[] Timelines { get; set; } = ["fights", "calls", "objectives", "gold", "lanes"];
     internal void Validate()
     {
         if (TimelineFeaturesVersion < 1)
             Timelines = (Timelines ?? []).Concat(new[] { "lanes" }).Distinct().ToArray();
-        if (TimelineFeaturesVersion < 2)
-            Timelines = (Timelines ?? []).Append("review").Distinct().ToArray();
         TimelineFeaturesVersion = 2;
         // Migrate caption defaults once; preserve subsequent user choices.
         if (PreviewCommsVersion < 1) Captions = true;
         PreviewCommsVersion = 1;
         if (!new[] { .5, .75, 1, 1.25, 1.5, 2 }.Contains(Rate)) Rate = 1;
         Volume = double.IsFinite(Volume) ? Math.Clamp(Volume, 0, 1) : .8;
-        Timelines = (Timelines ?? ["fights", "calls", "objectives", "gold", "lanes", "outlook", "review"])
-            .Select(t => t == "valence" ? "outlook" : t)
-            .Where(t => new[] { "fights", "calls", "objectives", "gold", "lanes", "outlook", "review" }.Contains(t)).Distinct().ToArray();
+        Timelines = (Timelines ?? ["fights", "calls", "objectives", "gold", "lanes"])
+            .Where(t => new[] { "fights", "calls", "objectives", "gold", "lanes" }.Contains(t)).Distinct().ToArray();
     }
 }
 

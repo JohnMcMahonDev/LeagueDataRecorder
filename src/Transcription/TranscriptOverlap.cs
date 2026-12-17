@@ -116,7 +116,7 @@ internal static class TranscriptOverlap
             if (end - start < .65) return;
             missing.Add(new WordResult { Start = start, End = end,
                 Word = " [overlapping speech; words not recovered]", SpeakerSource = "asr_gap",
-                TimingSource = "review_span", OverlappingSpeech = true, OverlappingSpeakers = speakers.ToArray() });
+                TimingSource = "speech_gap", OverlappingSpeech = true, OverlappingSpeakers = speakers.ToArray() });
         }
         int first = 0;
         foreach (var span in spans)

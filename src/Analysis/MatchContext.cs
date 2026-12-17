@@ -27,8 +27,11 @@ internal sealed record FightResult(double? Lead, double? UnspentGap, bool? Won, 
 internal sealed record ObjectiveResult(int Band, bool Taken, bool Epic);
 internal sealed record PlayerColumn(string Key, string Title, string Format, string Help);
 
+internal sealed record CoachingMoment(string Metric, double Seconds, double Value = 1);
+
 internal sealed class PlayerMoments
 {
+    public List<CoachingMoment> Examples { get; set; } = [];
     public double? KillParticipationAfter15 { get; set; }
     public double? Share15 { get; set; }
     public double? ShareEnd { get; set; }
@@ -253,11 +256,19 @@ internal static partial class TeamMetrics
         {
             if (interval.State == 0) continue;
             var rate = interval.State == 1 ? stats.Ahead : stats.Behind;
+            if (interval.End > interval.Start)
+                stats.Examples.Add(new(interval.State == 1 ? "aheadPace" : "behindPace", interval.Start, interval.Change * 60 / (interval.End - interval.Start)));
             rate.Add(interval.Change, (interval.End - interval.Start) / 60);
         }
         foreach (var c in captures)
             if (c.TeamId is 100 or 200 && Prior(c.GameTime) is double lead)
-                stats.Control.Add(new(Band(lead), c.TeamId == game.TeamId, c.Kind is not ("tower" or "inhibitor")));
+            {
+                bool epic = c.Kind is not ("tower" or "inhibitor");
+                stats.Control.Add(new(Band(lead), c.TeamId == game.TeamId, epic));
+                if (epic) stats.Examples.Add(new("epic" + Bracket(lead), c.GameTime, c.TeamId == game.TeamId ? 1 : 0));
+                if (c.Kind == "dragon") stats.Examples.Add(new("dragons", c.GameTime, c.TeamId == game.TeamId ? 1 : 0));
+            }
+        static string Bracket(double gap) => Band(gap) switch { 1 => "Plus", -1 => "Minus", _ => "Even" };
         foreach (var fight in fights)
         {
             int diff = fight.KillsByTeam.GetValueOrDefault(game.TeamId) - fight.KillsByTeam.GetValueOrDefault(enemy.TeamId);
@@ -283,7 +294,13 @@ internal static partial class TeamMetrics
                 }
                 return null;
             }
-            stats.Fights.Add(new(Prior(fight.Start), UnspentGap(), won, Swing(fight.End - 6, AfterFightSeconds)));
+            var sample = new FightResult(Prior(fight.Start), UnspentGap(), won, Swing(fight.End - 6, AfterFightSeconds));
+            stats.Fights.Add(sample);
+            if (sample.UnspentGap is double cash) stats.Examples.Add(new("cash", fight.Start - 15, cash));
+            if (won.HasValue && sample.Swing is double swing)
+                stats.Examples.Add(new(won.Value ? "winSwing" : "lossSwing", fight.Start, swing));
+            if (won.HasValue && sample.Lead is double gap)
+                stats.Examples.Add(new("fight" + Bracket(gap), fight.Start, won.Value ? 1 : 0));
         }
         double? Sum(Func<AnalysisPlayerGame, double?> get)
         {
@@ -301,8 +318,16 @@ internal static partial class TeamMetrics
             var lost = deaths.Where(d => d.Victim == p).ToArray();
             foreach (var d in lost)
             {
-                m.Bank.Add(Wallet.Before(wallets[p].Cash, d.Time - 15)?.Value);
-                m.Pressure.Add(Swing(d.Time, 30));
+                if (Wallet.Before(wallets[p].Cash, d.Time - 15)?.Value is double bank)
+                {
+                    m.Bank.Add(bank);
+                    m.Examples.Add(new("cash", d.Time - 15, bank));
+                }
+                if (Swing(d.Time, 30) is double delta)
+                {
+                    m.Pressure.Add(delta);
+                    m.Examples.Add(new("pressure", d.Time, delta));
+                }
             }
             if (!LaneMatchups.Roles.Contains(p.Role) || game.Players.Count(q => q.Role == p.Role) != 1 ||
                 enemy.Players.Count(q => q.Role == p.Role) != 1) continue;
@@ -318,6 +343,7 @@ internal static partial class TeamMetrics
                 if (game.Minutes * 60 < d.Time + 30) continue;
                 var change = wallets[p].Gain(d.Time) - wallets[other].Gain(d.Time);
                 (d.Victim == other ? m.LaneWon : m.LaneLost).Add(change);
+                if (change is double delta) m.Examples.Add(new(d.Victim == other ? "punish" : "return", d.Time, delta));
             }
         }
     }

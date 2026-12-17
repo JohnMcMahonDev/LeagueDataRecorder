@@ -64,7 +64,7 @@ public partial class Form1
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
         analysisExtraFiltersRow = new RowStyle(SizeType.Absolute, 0);
         layout.RowStyles.Add(analysisExtraFiltersRow);
-        var summaryRow = new RowStyle(SizeType.Absolute, 80);
+        var summaryRow = new RowStyle(SizeType.Absolute, 90);
         layout.RowStyles.Add(summaryRow);
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
@@ -74,8 +74,8 @@ public partial class Form1
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64));
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
         filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 184));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
+        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
         filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
         filters.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         analysisTeamCombo = AnalysisCombo("Team", emphasized: true);
@@ -98,11 +98,12 @@ public partial class Form1
         analysisRefreshButton = AnalysisButton("Refresh");
         analysisRefreshButton.Dock = DockStyle.Top;
         analysisRefreshButton.Height = 31;
+        analysisRefreshButton.Margin = new Padding(0, 0, 8, 0);
         filters.Controls.Add(analysisRefreshButton, 3, 1);
         var find = WorkspaceButton("Find a stat    Ctrl+F", 178);
         find.Glyph = PageIcon.Search;
         find.Dock = DockStyle.Top;
-        find.Margin = Padding.Empty;
+        find.Margin = new Padding(6, 0, 0, 0);
         find.Height = 31;
         find.Click += (_, _) => OpenStatIndex();
         historyToolTip.SetToolTip(find, "Search player and team metrics, read definitions and go to the right page.");
@@ -149,6 +150,7 @@ public partial class Form1
             UpdateAnalysisFilterSummary();
         };
 
+        analysisSummary.Margin = new Padding(0, 0, 0, 12);
         layout.Controls.Add(analysisSummary, 0, 2);
 
         analysisWorkspace = WorkspaceView();
@@ -177,7 +179,7 @@ public partial class Form1
         teamTab.Click += (_, _) => analysisWorkspace.SelectedTab = teamPage;
         var statFilter = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 6), Padding = new Padding(10, 6, 4, 0),
+            Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 10), Padding = new Padding(10, 6, 4, 0),
             ColumnCount = 4, RowCount = 1, BackColor = AppTheme.Surface
         };
         statFilter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 176));
@@ -253,10 +255,10 @@ public partial class Form1
             topics.Visible = wide;
             teamTopics.Visible = team;
             playerTopics.Visible = !team;
-            summaryRow.Height = focused ? 0 : Px(80);
+            summaryRow.Height = focused ? 0 : Px(90);
             analysisSummary.Visible = !focused;
             statFilter.Visible = show;
-            statFilterRow.Height = show ? Px(50) : 0;
+            statFilterRow.Height = show ? Px(56) : 0;
             statSelectors.Visible = !wide;
             statTypeLabel.Visible = wide;
             statFilter.ColumnStyles[0].Width = wide ? Px(179) : 0;
@@ -492,7 +494,7 @@ public partial class Form1
         try
         {
             var stamp = await Task.Run(() => HashCode.Combine(RecordingCatalog.Stamp(recordings, true, cts.Token),
-                settings.CallDetectionEnabled, settings.Emotion.Enabled), cts.Token);
+                settings.CallDetectionEnabled), cts.Token);
             if (version != analysisLoadVersion || IsDisposed || Disposing || cts.IsCancellationRequested) return;
             if (onlyIfChanged && stamp == analysisStamp) return;
             analysisStamp = null;
@@ -576,7 +578,7 @@ public partial class Form1
                         string transcript = GetTranscriptOutputPath(path);
                         if (TranscribeAudio.TranscriptCandidates(path, transcript).Any(File.Exists))
                             reports[i].Report = await CommsAnalysisCache.GetAsync(path, transcript,
-                                () => ReadTranscriptAsync(path), settings.CallDetectionEnabled, settings.Emotion.Enabled, ct, statsOnly: true);
+                                () => ReadTranscriptAsync(path), settings.CallDetectionEnabled, ct, statsOnly: true);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
                         ArgumentException or InvalidOperationException or InvalidDataException or FormatException)
@@ -598,7 +600,7 @@ public partial class Form1
             if (updated)
             {
                 stamp = await Task.Run(() => HashCode.Combine(RecordingCatalog.Stamp(recordings, true, token),
-                    settings.CallDetectionEnabled, settings.Emotion.Enabled), token);
+                    settings.CallDetectionEnabled), token);
                 if (version != analysisLoadVersion || IsDisposed || Disposing || token.IsCancellationRequested) return;
             }
             analysisStamp = stamp;
@@ -932,7 +934,7 @@ public partial class Form1
         grid.Columns["EnemyUltimateCallouts"]!.ToolTipText = "Average ultimate calls about enemies.";
         grid.Columns["RoamCalls"]!.ToolTipText = "Average per transcribed game. " + CommsAnalysis.RoamCountingRule;
         grid.Columns["ObjectiveCalls"]!.ToolTipText = "Average per transcribed game. " + CommsAnalysis.ObjectiveCountingRule;
-        grid.Columns["Tracking"]!.ToolTipText = "Average tracking calls per game with usable clock timing. " + CommsAnalysis.JungleCountingRule;
+        grid.Columns["Tracking"]!.ToolTipText = "Average tracking calls per eligible game. Recording timestamps are used when game timing is missing. " + CommsAnalysis.JungleCountingRule;
         grid.Columns["SummonerCallouts"]!.ToolTipText = "Average per transcribed game. " + CommsAnalysis.SummonerCountingRule;
         grid.Columns["UltimateCallouts"]!.ToolTipText = "Average per transcribed game. " + CommsAnalysis.UltimateCountingRule;
         grid.Columns["Name"]!.DefaultCellStyle.ForeColor = AppTheme.Accent;
@@ -1055,7 +1057,7 @@ public partial class Form1
             BackColor = AppTheme.Surface, ForeColor = AppTheme.Text, SelectionBackColor = AppTheme.Selection,
             SelectionForeColor = AppTheme.Text, NullValue = "—", Padding = new Padding(9, 3, 9, 3),
         };
-        grid.AlternatingRowsDefaultCellStyle.BackColor = AppTheme.Inset;
+        grid.AlternatingRowsDefaultCellStyle.BackColor = AppTheme.AlternateRow;
         grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
         {
             BackColor = AppTheme.Raised, ForeColor = AppTheme.Text, SelectionBackColor = AppTheme.Raised,

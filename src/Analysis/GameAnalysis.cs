@@ -24,7 +24,6 @@ internal sealed class AnalysisTeamGame
     [System.Text.Json.Serialization.JsonInclude]
     internal bool PartialStats { get; init; }
     internal VoiceMoments? Voice { get; set; }
-    internal double? Outlook { get; set; }
     [System.Text.Json.Serialization.JsonInclude]
     internal string GameId { get; init; } = "";
     [System.Text.Json.Serialization.JsonInclude]
@@ -290,7 +289,27 @@ internal static class GameAnalysis
         var teams = source.Where(g => g.IsPlayerTeam == true).ToArray();
         if (teams.Length != 1) return;
         teams[0].Voice = report.Voice;
-        teams[0].Outlook = report.OutlookEnabled ? report.Outlook?.TeamVibe : null;
+        teams[0].Moments.Examples.RemoveAll(m => m.Metric is "tracking" or "timers");
+        foreach (var member in teams[0].Players)
+            member.Moments.Examples.RemoveAll(m => m.Metric is "track" or "objective" or "roamCalls" or "enemyTimers" or "calls");
+        foreach (var f in report.Findings.Where(f => f.GameSeconds >= 0))
+        {
+            string key = f.Category switch
+            {
+                "Jungle <15:00" => "track", "Objective" => "objective", "Roam" => "roamCalls",
+                "Summoner" or "Ultimate" => "enemyTimers", _ => ""
+            };
+            if (key == "") continue;
+            double at = f.GameSeconds!.Value;
+            bool enemyTimer = key == "enemyTimers" && f.Scope == "Enemy";
+            if (key == "track" || enemyTimer)
+                teams[0].Moments.Examples.Add(new(key == "track" ? "tracking" : "timers", at));
+            foreach (var player in teams[0].Players.Where(p => VideoCommsTimeline.NormalizeRole(p.Role) == f.Role))
+            {
+                if (key != "enemyTimers" || enemyTimer) player.Moments.Examples.Add(new(key, at));
+                player.Moments.Examples.Add(new("calls", at));
+            }
+        }
         foreach (var role in teams[0].Players.GroupBy(p => p.Role))
         {
             if (role.Count() != 1) continue;

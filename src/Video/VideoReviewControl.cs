@@ -20,7 +20,6 @@ internal sealed class VideoReviewControl : UserControl
     private Task? initialization;
     private VideoReviewMedia? media;
     private IReadOnlyList<VideoCommsCue> cues = [];
-    private IReadOnlyList<ReviewBookmark> reviewBookmarks = [];
     private IReadOnlyList<VideoObjectiveCue> objectiveCalls = [];
     private VideoFightTimeline fightTimeline = new([], "");
     private VideoObjectiveEventsTimeline objectiveEvents = new([], "");
@@ -28,7 +27,6 @@ internal sealed class VideoReviewControl : UserControl
     private bool exportingClip;
     internal bool ExportingClip => exportingClip;
     private VideoGoldTimeline gold = new([], "");
-    private VideoCommsTone tone = new([], "Select Transcribe to add Comms Tone.");
     private string? gamePath;
     private string captionStatus = "Select a recording to see its comms.";
     private string placeholder = "Select a recording to play its video.";
@@ -39,7 +37,7 @@ internal sealed class VideoReviewControl : UserControl
     private bool movingHost;
     private VideoPlayerPreferences playerPreferences = new();
     private double transcriptTimelineShift;
-    private double? pendingSeek;
+    private double? pendingSeek, pendingExample;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     internal event EventHandler? FullScreenRequested;
@@ -125,15 +123,13 @@ internal sealed class VideoReviewControl : UserControl
         gamePath = null;
         media = null;
         cues = [];
-        reviewBookmarks = [];
         objectiveCalls = [];
         fightTimeline = new([], "");
         objectiveEvents = new([], "");
         gold = new([], "");
         lanes = new([], "");
-        tone = new([], "Select Transcribe to add Comms Tone.");
         transcriptTimelineShift = 0;
-        pendingSeek = null;
+        pendingSeek = pendingExample = null;
         placeholder = text;
         captionStatus = "";
         Post(new { type = "clear", message = text });
@@ -147,27 +143,29 @@ internal sealed class VideoReviewControl : UserControl
     }
 
     internal void SetComms(string path, IReadOnlyList<VideoCommsCue> value, string status, double audioTimelineShift = 0,
-        IReadOnlyList<VideoObjectiveCue>? calls = null, VideoCommsTone? commsTone = null, IReadOnlyList<ReviewBookmark>? bookmarks = null)
+        IReadOnlyList<VideoObjectiveCue>? calls = null)
     {
         if (!string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase) || IsDisposed) return;
         cues = value;
-        reviewBookmarks = bookmarks ?? [];
         objectiveCalls = calls ?? [];
-        tone = commsTone ?? new([], status.Length > 0 ? status : "Select Transcribe to add Comms Tone.");
         transcriptTimelineShift = audioTimelineShift;
         captionStatus = status;
-        if (media is not null) Post(new { type = "captions", cues, reviewBookmarks, objectiveCalls, captionStatus, tone,
-            toneAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - tone.AudioTimelineShiftSeconds,
+        if (media is not null) Post(new { type = "captions", cues, objectiveCalls, captionStatus,
             captionAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - transcriptTimelineShift });
     }
 
-    internal void SetCalls(string path, IReadOnlyList<VideoObjectiveCue> calls, VideoCommsTone? commsTone = null)
+    internal void SetCalls(string path, IReadOnlyList<VideoObjectiveCue> calls)
     {
         if (IsDisposed || Disposing || !string.Equals(gamePath, path, StringComparison.OrdinalIgnoreCase)) return;
         objectiveCalls = calls;
-        if (commsTone is not null) tone = commsTone;
-        if (media is not null) Post(new { type = "calls", objectiveCalls, tone,
-            toneAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - tone.AudioTimelineShiftSeconds });
+        if (media is not null) Post(new { type = "calls", objectiveCalls });
+    }
+
+    internal void PlayExample(string path, double seconds)
+    {
+        if (!string.Equals(path, gamePath, StringComparison.OrdinalIgnoreCase) || !double.IsFinite(seconds)) return;
+        if (pageReady && media != null) Post(new { type = "example", seconds });
+        else pendingExample = seconds;
     }
 
     internal void SeekToComms(double seconds)
@@ -192,11 +190,15 @@ internal sealed class VideoReviewControl : UserControl
             colors = new { surface = Hex(AppTheme.Surface), raised = Hex(AppTheme.Raised), ink = Hex(AppTheme.Text),
                 muted = Hex(AppTheme.Muted), edge = Hex(AppTheme.ControlBorder), primary = Hex(AppTheme.Primary),
                 contrast = Hex(AppTheme.OnPrimary), accent = Hex(AppTheme.Accent), active = Hex(AppTheme.Selection),
-                hover = Hex(AppTheme.Hover), error = Hex(AppTheme.Error), secondary = Hex(AppTheme.Highlight) }
+                hover = Hex(AppTheme.Hover), error = Hex(AppTheme.Error), success = Hex(AppTheme.Success), secondary = Hex(AppTheme.Highlight) }
         });
     }
 
-    internal void Pause() => Post(new { type = "pause" });
+    internal void Pause()
+    {
+        pendingExample = null;
+        Post(new { type = "pause" });
+    }
     internal async Task RefreshGoldAsync(string path)
     {
         var value = await Task.Run(() => VideoGoldTimeline.Read(path));
@@ -399,17 +401,16 @@ internal sealed class VideoReviewControl : UserControl
             type = "load", title = Path.GetFileName(media.GamePath).Replace('_', ' '),
             video = media.VideoPath is null ? null : mediaPrefix + "video.mp4",
             audio = media.AudioPath is null ? null : mediaPrefix + "audio.wav",
-            media.AudioOffset, media.TimingNote, media.StorageKey, cues, reviewBookmarks, objectiveCalls, captionStatus, fullScreen,
+            media.AudioOffset, media.TimingNote, media.StorageKey, cues, objectiveCalls, captionStatus, fullScreen,
             fights = FightsForPlayer(), fightStatus = fightTimeline.Status,
             objectiveEvents = objectiveEvents.Events, objectiveEventStatus = objectiveEvents.Status,
             gold, lanes,
-            tone, toneAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - tone.AudioTimelineShiftSeconds,
-            seek = pendingSeek, videoSeek,
+            seek = pendingSeek, videoSeek, example = pendingExample,
             audioCorrection = media.ReviewTiming.AudioCorrectionSeconds,
             captionCorrection = media.ReviewTiming.CaptionCorrectionSeconds,
             captionAudioShift = media.ReviewTiming.AudioTimelineShiftSeconds - transcriptTimelineShift,
         });
-        pendingSeek = null;
+        pendingSeek = pendingExample = null;
     }
 
     private async Task ExportClipAsync(double start, double end)

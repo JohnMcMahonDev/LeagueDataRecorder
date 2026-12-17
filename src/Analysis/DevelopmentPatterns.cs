@@ -21,7 +21,7 @@ internal sealed record PatternEvidence(PatternCondition Test, DevelopmentMetric 
 }
 
 internal sealed record DevelopmentPattern(string Title, string Description, string Criteria, CardKind? Kind,
-    PatternEvidence[] Evidence, int Count, string Period)
+    PatternEvidence[] Evidence, int Count, string Period, AnalysisTeamGame[] Games)
 {
     internal string Detail => string.Join("\n", new[] { Title, Period, Criteria }
         .Concat(Evidence.Select(e => e.Detail)).Append(Kind.HasValue ? Description : ""));
@@ -81,7 +81,7 @@ internal static class DevelopmentPatterns
                 1 => Date(games[0]),
                 _ => $"{Date(games[0])} – {Date(games[^1])}"
             };
-            results.Add(new(title, found ? describe(evidence) : "", criteria, kind, evidence, games.Length, period));
+            results.Add(new(title, found ? describe(evidence) : "", criteria, kind, evidence, games.Length, period, games));
         }
 
         if (role == null)

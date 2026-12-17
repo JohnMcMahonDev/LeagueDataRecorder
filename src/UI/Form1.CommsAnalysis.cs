@@ -59,7 +59,7 @@ public partial class Form1
         {
             if (e.RowIndex < 0 || e.ColumnIndex < 5 || commsCallFilter is null || commsSpeakerFilter is null || commsScopeFilter is null ||
                 commsAnalysisPlayers.Rows[e.RowIndex].Tag is not CommsAnalysisPlayer player) return;
-            commsCallFilter.SelectedIndex = e.ColumnIndex switch { 6 => 3, 7 => 4, 8 => 5, _ => 0 };
+            commsCallFilter.SelectedIndex = e.ColumnIndex switch { 5 => 10, 6 => 3, 7 => 4, 8 => 5, _ => 0 };
             commsScopeFilter.SelectedIndex = e.ColumnIndex switch { 5 => 1, 7 => 4, _ => 0 };
             commsSpeakerFilter.SelectedIndex = Array.IndexOf(CommsAnalysis.Roles, player.Role) + 1;
             gameWorkspace.SelectedTab = gameCommsCallsPage;
@@ -79,7 +79,8 @@ public partial class Form1
         callLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         commsCallFilter = new DarkComboBox { Width = 210, Margin = new Padding(0, 0, 12, 0), DropDownStyle = ComboBoxStyle.DropDownList,
             AccessibleName = "Filter callout type" };
-        commsCallFilter.Items.AddRange(["All callouts", "Summoner spells", "Ultimates", "Tracking", "Objective calls", "Roam calls"]);
+        commsCallFilter.Items.AddRange(["All callouts", "Summoner spells", "Ultimates", "Tracking", "Objective calls", "Roam calls",
+            "Missing", "Timers", "Basic abilities", "Needs review", "Summoners and ultimates"]);
         commsCallFilter.SelectedIndex = 0;
         commsCallFilter.SelectedIndexChanged += (_, _) =>
         {
@@ -183,7 +184,7 @@ public partial class Form1
             {
                 return await CommsAnalysisCache.GetAsync(path, GetTranscriptOutputPath(path),
                     () => ReadTranscriptAsync(path), settings.CallDetectionEnabled,
-                    settings.Emotion.Enabled, cts.Token);
+                    cts.Token);
             }, cts.Token);
             if (result is null) return;
             if (cts.IsCancellationRequested || IsDisposed || Disposing || commsAnalysisGame != path ||
@@ -191,7 +192,7 @@ public partial class Form1
             commsAnalysisReport = result;
             RenderCommsAnalysis();
             videoReview?.SetCalls(path, VideoCallTimeline.Build(result.Findings, roles,
-                displayedShareChampions, VideoPortrait), result.Outlook is { } outlook ? VideoCommsTone.FromReport(outlook) : null);
+                displayedShareChampions, VideoPortrait));
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
@@ -214,7 +215,6 @@ public partial class Form1
             }
         }
     }
-    private static string OutlookScore(double? value) => value.HasValue ? (Math.Clamp(value.Value, 0, 1) * 100).ToString("0.0") + "/100" : "—";
     private void RenderCommsAnalysis()
     {
         if (commsAnalysisReport is not { } report || commsAnalysisPlayers is null) return;
@@ -234,10 +234,10 @@ public partial class Form1
         RenderCommsCallouts();
         string timing = report.AudioToGameSeconds.HasValue
             ? "Select a call count to review those calls."
-            : "Game-clock timing is unavailable: Tracking and fight shares show —.";
+            : "Tracking uses recording time. Fight shares require game-clock timing.";
         int enemy = report.Findings.Count(f => CommsAnalysis.IsSpellCall(f) && f.Scope == "Enemy");
         commsAnalysisStatus!.Text = $"{enemy} enemy callouts · " +
-            (report.AudioToGameSeconds.HasValue ? $"{report.Findings.Count(f => f.Category == "Jungle <15:00")} Tracking · " : "") +
+            $"{report.Findings.Count(f => f.Category == "Jungle <15:00")} tracking · " +
             $"{report.Findings.Count(f => f.Category == "Objective")} objective calls · {report.Findings.Count(f => f.Category == "Roam")} roam calls.\n{timing}";
         if (!report.CallDetectionEnabled) commsAnalysisStatus.Text = "Call detection is disabled in Settings → Analysis.\n" + timing;
 
@@ -252,35 +252,45 @@ public partial class Form1
             if (commsCalloutSummary is not null) commsCalloutSummary.Text = "Call detection is disabled. Enable it in Settings → Analysis to detect calls.";
             return;
         }
-        string filter = commsCallFilter?.SelectedIndex switch { 1 => "Summoner", 2 => "Ultimate", 3 => "Jungle <15:00", 4 => "Objective", 5 => "Roam", _ => "" };
+        string filter = commsCallFilter?.SelectedIndex switch
+        {
+            1 => "Summoner", 2 => "Ultimate", 3 => "Jungle <15:00", 4 => "Objective", 5 => "Roam",
+            6 => "Missing", 7 => "Timers", 8 => "Ability", 9 => "Needs review", 10 => "Summoners and ultimates",
+            _ => ""
+        };
         int speakerIndex = commsSpeakerFilter?.SelectedIndex ?? 0;
         string? speaker = speakerIndex > 0 ? CommsAnalysis.Roles[speakerIndex - 1] : null;
         string targetScope = commsScopeFilter?.SelectedIndex switch { 1 => "Enemy", 2 => "Ally", 3 => "Unknown", 4 => "Team", _ => "" };
         foreach (var f in commsAnalysisReport?.Findings ?? [])
         {
-            if (filter.Length > 0 && f.Category != filter) continue;
+            if (!CommsAnalysis.MatchesFilter(f, filter)) continue;
             if (targetScope.Length > 0 && f.Scope != targetScope) continue;
-            if (filter.Length == 0 && targetScope == "Enemy" && !CommsAnalysis.IsSpellCall(f)) continue;
             if (speaker is not null && f.Role != speaker) continue;
             string at = f.GameSeconds is >= 0 ? CommsTime(f.GameSeconds) : "A " + CommsTime(f.AudioSeconds);
-            int row = commsAnalysisCalls.Rows.Add(at, CommsRoleName(f.Role), CommsAnalysis.ScopeName(f.Scope), CommsAnalysis.TopicName(f.Category), f.Subject, f.Text);
+            string topic = f.CallKind == "missing_warning" ? "Missing" : CommsAnalysis.TopicName(f.Category);
+            if (f.Uncertain) topic = "Check · " + topic;
+            int row = commsAnalysisCalls.Rows.Add(at, CommsRoleName(f.Role), CommsAnalysis.ScopeName(f.Scope),
+                topic, f.Subject, f.Text);
             commsAnalysisCalls.Rows[row].Tag = f;
             foreach (DataGridViewCell cell in commsAnalysisCalls.Rows[row].Cells)
-                cell.ToolTipText = (f.GameSeconds is >= 0 ? "Game time" : "Audio time (A)") + " · " + CommsAnalysis.TopicName(f.Category) + "\n" + f.Text + "\n\n" + f.Evidence;
+                cell.ToolTipText = (f.GameSeconds is >= 0 ? "Game time" : "Audio time (A)") + " · " + topic + "\n" + f.Text + "\n\n" + f.Evidence;
         }
         commsAnalysisCalls.ClearSelection();
         if (commsCalloutSummary is not null)
         {
             string scope = speaker is not null ? CommsRoleName(speaker) + " · " : "All speakers · ";
-            string type = filter.Length > 0 ? CommsAnalysis.TopicName(filter) : targetScope == "Enemy" ? "spell callouts" : "all callout types";
+            string type = filter.Length > 0 ? CommsAnalysis.TopicName(filter) : "all callout types";
             if (targetScope.Length > 0) type = CommsAnalysis.ScopeName(targetScope) + " · " + type;
             string rule = filter switch { "Summoner" => CommsAnalysis.SummonerCountingRule,
                 "Ultimate" => CommsAnalysis.UltimateCountingRule, "Jungle <15:00" => CommsAnalysis.JungleCountingRule,
                 "Objective" => CommsAnalysis.ObjectiveCountingRule, "Roam" => CommsAnalysis.RoamCountingRule,
+                "Missing" => "Includes players and lanes reported missing or out of vision, including the enemy jungler.",
+                "Timers" => "Includes game-clock times, countdowns and estimates for spells, abilities and epic objectives.",
+                "Ability" => "Includes Q, W, E and Hexflash. The caller’s own abilities are excluded.",
+                "Needs review" => "Check the transcript and target. Hover over a row for the reason, or double-click to play it.",
+                "Summoners and ultimates" => CommsAnalysis.EnemyCountingRule,
                 _ => "Counts describe what was said. Double-click a row to play the callout in Overview." };
-            string result = filter == "Jungle <15:00" && commsAnalysisReport?.AudioToGameSeconds is null
-                ? "unavailable — game-clock timing is missing"
-                : speaker is not null && CommsAnalysis.Roles.Take(5).Contains(speaker) &&
+            string result = speaker is not null && CommsAnalysis.Roles.Take(5).Contains(speaker) &&
                     commsAnalysisReport?.Players.Any(p => p.Role == speaker && p.HasSpeakerAssignment) != true
                     ? "unavailable — no confident speaker assignment" : $"{commsAnalysisCalls.Rows.Count} detected";
             commsCalloutSummary.Text = $"{scope}{type}: {result}.\n{rule}";

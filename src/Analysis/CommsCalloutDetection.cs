@@ -36,11 +36,11 @@ internal static partial class CommsAnalysis
         internal bool Collapsed => Tokens.Any(t => t.Word.End <= t.Word.Start);
         internal bool Overlap => Tokens.Any(t => t.Word.OverlappingSpeech);
     }
-    private sealed record Mention(Player Player, int Index, int Length, double Time, string Source);
+    private sealed record Mention(Player Player, int Index, int Length, double Time, string Source, bool Variant = false);
     private sealed record Focus(Player Player, double Time, double End, string Text, string Speaker);
     private sealed record LaneFocus(string Role, double Time, string Text);
-    private sealed record Resolution(Player Player, string Method, string Evidence, double AnchorTime, bool IsSelf = false);
-    private sealed record CallState(string Kind, string Label, double? Seconds = null);
+    private sealed record Resolution(Player Player, string Method, string Evidence, double AnchorTime, bool IsSelf = false, bool Inferred = false);
+    private sealed record CallState(string Kind, string Label, double? Seconds = null, bool Uncertain = false);
     private sealed record SpellMention(Match Match, string Category, string Name, bool NeedsContext, bool Bundle = false, Player? AbilityOwner = null);
 
     private static bool UnknownSpeaker(string? speaker) => string.IsNullOrWhiteSpace(speaker) ||
@@ -78,8 +78,8 @@ internal static partial class CommsAnalysis
         return result.OrderBy(u => u.Start).ThenBy(u => u.Tokens[0].Order).ToList();
     }
 
-    private static bool ConfirmationTag(string text) => Regex.IsMatch(text, @",\s*(?:right|yeah|correct)\?\s*$", Rx);
-    private static bool Question(string text) => Regex.Replace(text, @",\s*(?:right|yeah|correct)\?\s*$", "", Rx).Contains('?') || Regex.IsMatch(text,
+    private static bool ConfirmationTag(string text) => Regex.IsMatch(text, @",\s*(?:right|yeah|correct|okay|ok)\?\s*$", Rx);
+    private static bool Question(string text) => Regex.Replace(text, @",\s*(?:right|yeah|correct|okay|ok)\?\s*$", "", Rx).Contains('?') || Regex.IsMatch(text,
         @"^\s*(?:(?:yeah|okay|ok|wait)[, ]+)*(?:does|do|did|can|could|should|would|where|when|who|is|are|was|were)\b", Rx);
     private static string Phrase(string phrase) => @"(?<![\p{L}\p{N}])" + Regex.Escape(phrase).Replace(@"\ ", @"\s+") + @"(?![\p{L}\p{N}])";
     private static string PlayerKey(Player p) => p.Team + "|" + p.ChampionId + "|" + p.Name + "|" + p.Champion;
@@ -131,6 +131,26 @@ internal static partial class CommsAnalysis
             else if (candidates.Length == 0 && !ally && role == "jungle")
                 found.Add(new(new Player { Champion = "Enemy jungler", Role = "jungle", Ally = false, Team = -1, Generic = true }, m.Index, m.Length, u.At(m.Index).Word.Start, m.Value));
         }
+        // The roster limits which speech variants can become targets.
+        var extraNames = new List<Mention>();
+        foreach (var candidate in players)
+        {
+            if (candidate.Generic || string.IsNullOrWhiteSpace(candidate.Champion)) continue;
+            foreach (string alt in candidate.CallSpellings)
+            {
+                if (alt.Length < 3 || !text.Contains(alt, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (Match tokenHit in Regex.Matches(text, Phrase(alt), Rx))
+                {
+                    int a = tokenHit.Index, b = a + tokenHit.Length;
+                    if (found.Any(old => old.Index < b && old.Index + old.Length > a)) continue;
+                    int windowA = Math.Max(0, a - 45), windowB = Math.Min(text.Length, b + 45);
+                    if (!LocalLeagueTerms.Cue(text[windowA..a] + " " + text[b..windowB])) continue;
+                    extraNames.Add(new(candidate, a, tokenHit.Length, u.At(a).Word.Start, tokenHit.Value, true));
+                }
+            }
+        }
+        found.AddRange(extraNames.Where(a => !extraNames.Any(b => a.Index < b.Index + b.Length &&
+            a.Index + a.Length > b.Index && PlayerKey(a.Player) != PlayerKey(b.Player))));
         return found.GroupBy(m => (PlayerKey(m.Player), m.Index)).Select(g => g.OrderByDescending(m => m.Length).First())
             .OrderBy(m => m.Index).ToList();
     }
@@ -140,10 +160,18 @@ internal static partial class CommsAnalysis
     private static IEnumerable<SpellMention> SpellMentions(string text, List<Player> players, LeagueAliasCatalog catalog)
     {
         var found = new List<SpellMention>();
+        foreach (Match hit in Regex.Matches(text, @"\b[qwe](?:'d|ed|ing)?\b", Rx))
+            found.Add(new(hit, "Ability", hit.Value[..1].ToUpperInvariant(), true));
+        foreach (Match hit in Regex.Matches(text, @"\b(?:hex|x)[- ]?flash(?:ed|ing)?\b", Rx))
+            found.Add(new(hit, "Ability", "Hexflash", true));
+        foreach (Match hit in Regex.Matches(text, @"\b(?:tee\s*pee|t\s+p)(?:'d|ed|ing)?\b", Rx))
+            found.Add(new(hit, "Summoner", "Teleport", false));
         foreach (var spell in Spells)
         {
             string pattern = "(?:" + spell.Pattern + "|" + string.Join('|', catalog.Names(catalog.Summoner(null, spell.Name), spell.Name).Select(Phrase)) + ")";
-            foreach (Match m in Regex.Matches(text, pattern, Rx)) found.Add(new(m, "Summoner", spell.Name, spell.NeedsContext));
+            foreach (Match m in Regex.Matches(text, pattern, Rx))
+                if (spell.Name != "Flash" || !Regex.IsMatch(text[..m.Index], @"\b(?:hex|x)[- ]*$", Rx))
+                    found.Add(new(m, "Summoner", spell.Name, spell.NeedsContext));
         }
         foreach (Match m in Regex.Matches(text, @"\b(?:sums?|summs|summoners?(?:\s+spells?)?)\b", Rx))
             found.Add(new(m, "Summoner", "Summoner spells", false, true));
@@ -165,17 +193,20 @@ internal static partial class CommsAnalysis
         return retained.OrderBy(s => s.Match.Index);
     }
 
-    private static (int Start, int End) ClauseBounds(string text, Match m)
+    private static (int Start, int End) ClauseBounds(string text, Match m) =>
+        ClauseBounds(text, m.Index, m.Length);
+
+    private static (int Start, int End) ClauseBounds(string text, int index, int length)
     {
         var punctuation = Regex.Matches(text, @"(?<!\d)\.|\.(?!\d)|[!?;]").Cast<Match>().ToArray();
-        int left = punctuation.Where(p => p.Index < m.Index).Select(p => p.Index + p.Length).DefaultIfEmpty(0).Last();
-        int end = punctuation.Where(p => p.Index >= m.Index + m.Length).Select(p => p.Index + p.Length).DefaultIfEmpty(text.Length).First();
+        int left = punctuation.Where(p => p.Index < index).Select(p => p.Index + p.Length).DefaultIfEmpty(0).Last();
+        int end = punctuation.Where(p => p.Index >= index + length).Select(p => p.Index + p.Length).DefaultIfEmpty(text.Length).First();
         // A comma is a clause boundary only if the following words introduce a new subject/question.
         int originalLeft = left;
         foreach (Match split in Regex.Matches(text[originalLeft..end], @",\s*(?=(?:i|he|she|they|we|you|can|could|does|is|where)\b)", Rx))
         {
             int at = originalLeft + split.Index;
-            if (at < m.Index) left = at + split.Length;
+            if (at < index) left = at + split.Length;
             else { end = at; break; }
         }
         return (left, end);
@@ -190,13 +221,13 @@ internal static partial class CommsAnalysis
         if (spell.Name == "Exhaust" && spell.Match.Value.Equals("exhausted", StringComparison.OrdinalIgnoreCase) &&
             Regex.IsMatch(before, @"\b(?:i'm|i am|we're|we are|looks?|feels?|seems?|sounds?)\s*$", Rx)) return null;
         if (Regex.IsMatch(before, @"\b(?:nice|good|great|celebratory)\s*$", Rx)) return null;
-        var clock = Regex.Match(after, @"^\s+(?:(?:is|back|up|ready)\s+)*(?:at\s+)?(?<m>\d{1,2}):(?<s>[0-5]\d)\b", Rx);
-        if (clock.Success) return new("clock", "Timer " + clock.Groups["m"].Value + ":" + clock.Groups["s"].Value,
-            int.Parse(clock.Groups["m"].Value, CultureInfo.InvariantCulture) * 60 + int.Parse(clock.Groups["s"].Value, CultureInfo.InvariantCulture));
-        var duration = SpellDuration(spell, before, after);
-        if (duration is not null) return duration;
-        if (Regex.IsMatch(before, @"\b(?:no|without|(?:doesn't|does not|don't|do not|didn't|did not)\s+have)\s+(?:(?:his|her|their|my|any)\s+)?$", Rx) ||
-            Regex.IsMatch(after, @"^\s*(?:'s\s+|(?:is|was)\s+)?(?:down|on cooldown|not (?:up|ready|available))\b", Rx)) return new("unavailable", "Unavailable");
+        var parsedClock = ParseTime(before, after, spell.Category, spell.Name);
+        if (parsedClock != null) return parsedClock;
+        if (Regex.IsMatch(before, @"\b(?:no|without|(?:doesn'?t|does not|don'?t|do not|won'?t|will not|didn'?t|did not)\s+(?:still\s+)?(?:have|get)|hasn'?t\s+got|out\s+of)\s+(?:(?:an?|their|his|her|any|the|another|my|your|our|more)\s+)*$", Rx)
+            || Regex.IsMatch(after, @"^\s*(?:'s\s+)?(?:(?:is|was|still)\s+)*(?:unavailable|isn'?t\s+(?:up|ready|available)|not\s+(?:up|ready|available)|on\s+(?:cd|cooldown)|down|gone|burned|burnt|used|out)\b", Rx))
+            return new("unavailable", "Unavailable");
+        if (Regex.IsMatch(after, @"^\s*(?:'s\s+)?(?:(?:is|was|back|already)\s+)*(?:ready|available|up)\b", Rx))
+            return new("available", "Available");
         if (Regex.IsMatch(before, @"\b(?:haven't|have not|hasn't|has not|didn't|did not|don't|do not|never|not)\s+(?:(?:really|actually|ever|just|even|yet|used|cast|wasted|missed|my|his|her|their|the)\s+)*$", Rx)) return null;
         // A declared capability or plan is useful readiness information, not a cast.
         // Preserve the conditional wording and never turn wishes/past hypotheticals into use.
@@ -219,7 +250,7 @@ internal static partial class CommsAnalysis
             return new("used", "Used (event shorthand)");
         if (Regex.IsMatch(before, @"\b(?:not|never|didn't|did not|wasn't|was not|isn't|is not)\s*$", Rx) ||
             Regex.IsMatch(before, @"\b(?:should|could|would|might)\s+have\s*$", Rx)) return null;
-        bool reportedUse = Regex.IsMatch(spell.Match.Value, @"(?:ed|ing)$", Rx) ||
+        bool reportedUse = Regex.IsMatch(spell.Match.Value, @"(?:'d|ed|ing)$", Rx) ||
             Regex.IsMatch(before, @"\b(?:used|missed|whiffed|wasted|burned|burnt|blew|popped|cast|had to)\s+(?:(?:his|her|their|my|an?|the)\s+)?$", Rx) ||
             Regex.IsMatch(after, @"^\s+(?:used|burned|burnt)\b", Rx);
         if (reportedUse && (Regex.IsMatch(before, @"\b(?:should|could|would|might)\s+have(?:\s+(?:just|already|used|cast|wasted|missed|my|his|her|their|an?|the))*\s*$", Rx) ||
@@ -240,7 +271,7 @@ internal static partial class CommsAnalysis
         before = Regex.Replace(before, @"\b(?:uh|um)\b[,\s]*", " ", Rx);
         before = before.Replace(',', ' ');
         return SelfRangePrefix(before) || Regex.IsMatch(before,
-        @"\bmy\s*$|\bi(?:'ve|'m|'ll| am)?\s+(?:(?:just|already|still|another|had|to|have|got|use|used|missed|wasted|burned|burnt|cast|no|not|don't|do not|an?|the|can|will|might|gonna|going to|want to|wanna)\s+)*$|" +
+        @"\bmy\s*$|\bi(?:'ve|'m|'ll| am)?\s+(?:(?:do|did|any|really|actually|also|just|already|still|another|had|to|have|got|use|used|missed|wasted|burned|burnt|cast|no|not|don't|do not|an?|the|can|will|might|gonna|going to|want to|wanna)\s+)*$|" +
         @"\bi(?:'m|\s+am)?\s+(?:(?:just|still|maybe|probably|also)\s+)*(?:(?:can|will|might|gonna|going to|want to|wanna)\s+)+" +
         @"(?:(?:come|join|help|run|sprint|walk|go|back|open|escape|engage|dive|leave|get|here|there|in|on|up|down|out|over|with|for|and|then|just|my|the|an?|to)\s+){1,12}$", Rx);
     }
@@ -267,7 +298,7 @@ internal static partial class CommsAnalysis
         foreach (var mention in local) Mask(mention.Index, mention.Length);
         foreach (var other in spells.Where(s => s.Match.Index >= bounds.Start && s.Match.Index + s.Match.Length <= bounds.End))
             Mask(other.Match.Index, other.Match.Length);
-        return Regex.IsMatch(new string(rest), @"^(?:[\s,.;!?]|'s\b|\b(?:and|or|on|too|either|also|now|there|right|yeah)\b)*$", Rx);
+        return Regex.IsMatch(new string(rest), @"^(?:[\s,.;!?]|'s\b|\b(?:and|or|on|too|either|also|now|there|right|yeah|though|okay|ok|perfect)\b)*$", Rx);
     }
 
     private static Resolution UnresolvedSpell(Utterance u, SpellMention spell, string evidence) => new(
@@ -304,9 +335,13 @@ internal static partial class CommsAnalysis
                         UnknownSpeaker(a.Tokens[^1].Speaker) || a.Tokens[^1].Word.OverlappingSpeech || b.Tokens[0].Word.OverlappingSpeech) &&
                     b.Start >= a.End - .05 && b.Start - a.End <= FragmentGapSeconds && b.End - a.Start <= 12)
                 {
-                    a = new Utterance { Tokens = a.Tokens.Concat(b.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList(),
+                    a = new Utterance
+                    {
+                        Tokens = a.Tokens.Concat(b.Tokens).OrderBy(t => t.Word.Start).ThenBy(t => t.Order).ToList(),
                         SoftEnds = a.SoftEnds.Concat(b.SoftEnds).Append(a.Tokens[^1].Order).ToHashSet(),
-                        BlockedStart = a.BlockedStart, BoundarySeconds = a.BoundarySeconds };
+                        BlockedStart = a.BlockedStart,
+                        BoundarySeconds = a.BoundarySeconds
+                    };
                     i++;
                 }
                 else break;
@@ -342,7 +377,7 @@ internal static partial class CommsAnalysis
             Regex.IsMatch(text[(m.Index + m.Length)..match.Index], @"^\s*(?:'s\s*)?(?:(?:has|have|still|no|without|doesn't|does not|don't|do not)\s+)*$", Rx) &&
             (Regex.IsMatch(text[bounds.Start..m.Index], @"\b(?:no|without)\s*$", Rx) ||
              Regex.IsMatch(text[(m.Index + m.Length)..match.Index], @"\b(?:has|have|no|without)\b", Rx))).ToArray();
-        if (statusOwners.Length == 1) return new(statusOwners[0].Player, "explicit status owner", "Named target immediately owns this spell status.", statusOwners[0].Time);
+        if (statusOwners.Length == 1) return Named(statusOwners[0]);
         if (abilityOwner is not null)
         {
             int localStart = Math.Max(bounds.Start, text.LastIndexOf(',', Math.Max(0, match.Index - 1)) + 1);
@@ -377,7 +412,7 @@ internal static partial class CommsAnalysis
         if (named.Length == 1)
         {
             var mention = local.First(m => PlayerKey(m.Player) == PlayerKey(named[0]));
-            return new(named[0], "explicit", "Named champion/player or unambiguous side-qualified role: " + mention.Source + ".", mention.Time);
+            return Named(mention);
         }
         if (named.Length > 1 || local.Length > 0) return null;
         // A unique named ultimate can itself identify its owner; generic ult/R cannot.
@@ -387,7 +422,7 @@ internal static partial class CommsAnalysis
         if ((pronoun || elliptical) && u.Speaker.Length > 0 && subjects.TryGetValue(u.Speaker, out var subject) &&
             subject.Resolution.Player.Role != "team" &&
             !(pronoun && subject.Resolution.IsSelf) &&
-            at >= subject.Last && at - subject.Last <= RepeatSeconds && at - subject.Resolution.AnchorTime <= ContextSeconds + RepeatSeconds)
+            at >= subject.Last && at - subject.Last <= RepeatSeconds && at - subject.Resolution.AnchorTime <= ContextSeconds)
         {
             var competing = history.Where(f => f.Time > subject.Last && f.Time <= at).Select(f => PlayerKey(f.Player)).Distinct().ToArray();
             if (competing.All(k => k == PlayerKey(subject.Resolution.Player)))
@@ -418,8 +453,14 @@ internal static partial class CommsAnalysis
     private static Player TeamTarget(bool ally, List<Player> players)
     {
         var teams = players.Where(p => p.Ally == ally).Select(p => p.Team).Distinct().ToArray();
-        return new Player { Champion = ally ? "Allied team" : "Enemy team", Role = "team", Ally = ally,
-            Team = teams.Length == 1 ? teams[0] : ally ? -2 : -1, Generic = true };
+        return new Player
+        {
+            Champion = ally ? "Allied team" : "Enemy team",
+            Role = "team",
+            Ally = ally,
+            Team = teams.Length == 1 ? teams[0] : ally ? -2 : -1,
+            Generic = true
+        };
     }
 
     private static (bool Applies, Resolution? Resolution) ResolveGroup(Utterance u, SpellMention spell,
@@ -476,7 +517,7 @@ internal static partial class CommsAnalysis
     }
 
     private static string TrackingFacts(string text) => string.Join("|", Regex.Matches(text,
-        @"\b(?:top(?:\s*side)?|mid(?:lane)?|bot(?:\s*side|tom)?|river|blue|red|wolves|raptors|krugs|gromp|scuttle|crab|dragon|drake|baron|rift|herald|grubs|here|there|missing|gank(?:ing|ed)?|path(?:ing)?|clear(?:ing)?|recall(?:ing|ed)?|freez(?:e|ing)|(?:three|3)[ -]?camp(?:ed|ing)?)\b", Rx)
+        @"\b(?:top(?:\s*side)?|mid(?:lane)?|bot(?:\s*side|tom)?|river|blue|red|wolves|raptors|krugs|gromp|scuttle|crab|dragon|drake|drag|baron|rift|herald|grubs|here|there|missing|gank(?:ing|ed)?|path(?:ing)?|clear(?:ing)?|recall(?:ing|ed)?|freez(?:e|ing)|(?:three|3)[ -]?camp(?:ed|ing)?)\b", Rx)
         .Cast<Match>().Select(m => Regex.Replace(m.Value.ToLowerInvariant(), @"\s+", "")).Distinct().OrderBy(s => s, StringComparer.Ordinal));
 
     private static (string Text, string Kind)? TrackingPredicate(string clause)
@@ -487,7 +528,7 @@ internal static partial class CommsAnalysis
         string? kind = null;
         if (Regex.IsMatch(clause, @"\bi(?:'m| am)\s+(?:shooting|warding|checking|scouting|sweeping)\b", Rx) &&
             Regex.IsMatch(clause, @"\b(?:see|find|check)\s+where\b", Rx)) return null;
-        bool camp = Regex.IsMatch(clause, @"\b(?:wolves|raptors|krugs|gromp|scuttle|crab|dragon|drake|baron|rift|herald|grubs)\b|\b(?:on|at|taking|clearing|stealing|invading)\s+(?:(?:his|her|their|our|the)\s+)?(?:blue|red)(?:\s+buff)?\b|\b(?:blue|red)\s+(?:buff|camp)\b", Rx);
+        bool camp = Regex.IsMatch(clause, @"\b(?:wolves|raptors|krugs|gromp|scuttle|crab|dragon|drake|drag|baron|rift|herald|grubs)\b|\b(?:on|at|taking|clearing|stealing|invading)\s+(?:(?:his|her|their|our|the)\s+)?(?:blue|red)(?:\s+buff)?\b|\b(?:blue|red)\s+(?:buff|camp)\b", Rx);
         bool zone = Regex.IsMatch(clause, @"\b(?:top\s*side|bot\s*side|bottom\s*side|blue\s*side|red\s*side|river|tri[- ]?bush|jungle entrance)\b", Rx);
         bool movement = Regex.IsMatch(clause, @"\b(?:pathing|patting|rotating|heading|moving|walking|crossing)\b", Rx) &&
             (Regex.IsMatch(clause, @"\b(?:to|toward|towards|through|from|into|across)\b", Rx) ||
@@ -496,13 +537,19 @@ internal static partial class CommsAnalysis
         bool jungleActivity = Regex.IsMatch(clause, @"\b(?:(?:three|3)[ -]?camp(?:ed|ing)?|skipping\s+camps|counter[- ]?jungl(?:e|ing)|invad(?:e|ing))\b", Rx);
         bool inferred = Regex.IsMatch(clause, @"\b(?:should\s+be|must\s+be|probably|likely)\b", Rx) &&
             Regex.IsMatch(clause, @"\b(?:top|mid|bot|bottom|base|jungle)\b", Rx);
+        if (Regex.IsMatch(clause, @"\b(?:if|unless|when|not missing|isn't missing|not mia|don'?t think|do not think|said|told|quoted)\b", Rx)) return null;
+        if (Regex.IsMatch(clause, LostPattern, Rx) || Regex.IsMatch(clause, LostPrefix, Rx)) return null;
         if (camp) kind = "Camp or objective";
         else if (movement) kind = "Route or rotation";
         else if (jungleActivity) kind = "Jungle activity";
         else if (zone || inferred) kind = "Map position or inference";
+        if (kind == null && Regex.IsMatch(clause, @"\b(?:path(?:s|ed|ing)?|heading|arriving|crossing|ganking|invading|invaded|hovering|covering|clearing|flanking|rotating|wrapping|walking|coming|moving)\b", Rx) &&
+            Regex.IsMatch(clause, @"\b(?:top|bot|mid|side|down|up|topside|botside|river|jungle|raptors?|blue|red|wolves|krugs|gromp|scuttle|tri|pixel|behind|around|towards?|here)\b", Rx))
+            kind = "Route or approach";
+        if (kind == null && Regex.IsMatch(clause, @"\b(?:show(?:s|ed|ing)?|seen|spotted|is|was|will be|in|at|on|near|around|by|behind|just|here|there|'s)\b.{0,18}\b(?:top|mid|bot|topside|botside|river|tri|pixel|here|there|bush|brush|lane|on me)\b|\b(?:shows?|showed|spotted|just recalled|is basing|is resetting|is backing|here|there|on me)\b", Rx) &&
+            !Regex.IsMatch(clause, @"\b(?:help|need|wave|push|should we|could you|can you|plate|turret)\b", Rx))
+            kind = "Sighting or reset";
         if (kind is null) return null;
-        // A bare lane sighting, gank on the caller, wave help, here/there or missing call
-        // does not establish route/camp/map tracking by itself.
         return (clause.Trim().TrimEnd('.', '!', '?'), kind);
     }
 
@@ -527,6 +574,9 @@ internal static partial class CommsAnalysis
         IReadOnlyDictionary<string, string> roles, List<Player> players, LeagueAliasCatalog catalog,
         double? offset, double? duration, CancellationToken token)
     {
+        var spellings = LocalLeagueTerms.Spellings();
+        foreach (var player in players)
+            player.CallSpellings = spellings.GetValueOrDefault(player.Champion) ?? [];
         var utterances = JoinFragments(DetectionUtterances(words), players);
         var history = new List<Focus>();
         var lanes = new List<LaneFocus>();
@@ -549,12 +599,16 @@ internal static partial class CommsAnalysis
             string text = u.Text;
             var spells = SpellMentions(text, players, catalog).OrderBy(s => s.Match.Index).ThenByDescending(s => s.Match.Length)
                 .DistinctBy(s => (s.Match.Index, s.Category, s.Name)).ToArray();
+            foreach (var extraReport in ExtraCalls(u, mentions, players, spells))
+                AddFinding(u, extraReport.Index, extraReport.Category, extraReport.Spell, extraReport.State,
+                    extraReport.Target, false, extraReport.Kind);
             CallState? inherited = null;
             SpellMention? previous = null;
             Resolution? previousTarget = null;
+            List<Mention> previousOwners = [];
             foreach (var spell in spells)
             {
-                var bounds = ClauseBounds(text, spell.Match);
+                var bounds = SpellBounds(text, spell, mentions, spells);
                 string clause = text[bounds.Start..bounds.End];
                 string before = text[bounds.Start..spell.Match.Index];
                 string after = text[(spell.Match.Index + spell.Match.Length)..bounds.End];
@@ -565,14 +619,39 @@ internal static partial class CommsAnalysis
                     stateBefore = stateBefore.Remove(m.Index - bounds.Start, m.Length).Insert(m.Index - bounds.Start, new string(' ', m.Length));
                 stateBefore = Regex.Replace(stateBefore, @"\b(?:uh|um)\b[,\s]*", " ", Rx);
                 stateBefore = Regex.Replace(stateBefore, @"\s+", " ");
-                var state = State(text, spell, clause, stateBefore, after);
-                bool eventShorthand = state is null && BareEnemySpellReport(u, spell, bounds, mentions, spells);
-                if (eventShorthand) state = new("used", "Reported use (event shorthand)");
-                if (state is null && previous is not null && inherited is not null && previousTarget is not null &&
+                var directOwners = SubjectList(text, bounds.Start, spell.Match.Index, mentions, SpellLink);
+                var roleOwner = RoleBefore(u, bounds.Start, spell.Match.Index, players);
+                if (roleOwner != null)
+                    stateBefore = Regex.Replace(stateBefore, @"\b(?:(?:our|their|enemy)\s+)?" + RoleWord + @"\b(?:'s)?", " ", Rx);
+                bool continuesList = previous is not null && previousTarget is not null && inherited is not null &&
                     previous.Match.Index >= bounds.Start && previous.Match.Index + previous.Match.Length <= spell.Match.Index &&
-                    Regex.IsMatch(text[(previous.Match.Index + previous.Match.Length)..spell.Match.Index], @"^(?:\s|,|and\b|or\b|no\b|my\b|his\b|her\b|their\b)+$", Rx)) state = inherited;
+                    Regex.IsMatch(text[(previous.Match.Index + previous.Match.Length)..spell.Match.Index],
+                        @"^[,\s]*(?:(?:and|or|also|no|his|her|their)\s+)*$", Rx);
+                if (RejectedSpell(stateBefore, after, spell, continuesList))
+                {
+                    previous = null; inherited = null; previousTarget = null; previousOwners = [];
+                    continue;
+                }
+                if (spell.Name == "Flash" && spells.Length == 1 &&
+                    Regex.IsMatch(after, @"^\s*[,;]?\s*" + RoleWord + @"\s+(?:at\s+)?" + TimeValue, Rx)) continue;
+                var state = State(text, spell, clause, stateBefore, after);
+                bool eventShorthand = spell.Category != "Ability" && state is null && BareEnemySpellReport(u, spell, bounds, mentions, spells);
+                if (eventShorthand) state = new("used", "Reported use (event shorthand)");
+                if (continuesList)
+                {
+                    state ??= inherited;
+                    if (directOwners.Count == 0 && spell.AbilityOwner == null) directOwners = previousOwners;
+                }
                 var group = ResolveGroup(u, spell, bounds, players, history);
                 var resolution = group.Applies ? group.Resolution : Resolve(u, spell.Match, bounds, mentions, players, roles, history, subjects, lanes, spell.AbilityOwner);
+                bool explicitSelf = Regex.IsMatch(stateBefore, @"\b(?:i|i'm|my|we|we're|our)\s+(?:(?:do|did|just|already|also|still|really|actually|have|had|got|has|used|burned|cast|no|don't|do not|an?|any|to)\s+)*$", Rx);
+                if (!explicitSelf && !group.Applies)
+                {
+                    if (directOwners.Count > 0 && (spell.AbilityOwner == null || PlayerKey(directOwners[0].Player) == PlayerKey(spell.AbilityOwner)))
+                        resolution = Named(directOwners[0]);
+                    else if (roleOwner != null && spell.AbilityOwner == null) resolution = roleOwner;
+                    else if (continuesList && spell.AbilityOwner == null) resolution = previousTarget;
+                }
                 bool namedSelfCast = state is not null && spell.Category == "Ultimate" && Regex.IsMatch(stateBefore,
                     @"\bi(?:'ve| have)?\s+(?:(?:just|also|already)\s+)*(?:used|missed|whiffed|wasted|cast)\s+(?:the\s+)?$", Rx);
                 if (namedSelfCast)
@@ -605,23 +684,36 @@ internal static partial class CommsAnalysis
                     resolution = identified ? new(casters[0].Player, "explicit caster", "Spell-effect caster explicitly named after 'by'.", casters[0].Time)
                         : UnresolvedSpell(u, spell, "A spell effect was reported; the affected player's identity does not establish the caster.");
                 }
-                if (!group.Applies && state is not null && resolution is null && previousTarget is not null && inherited == state &&
-                    previous is not null && previous.Match.Index >= bounds.Start) resolution = previousTarget;
                 if (state is not null && resolution is null && !spell.NeedsContext)
                     resolution = UnresolvedSpell(u, spell, "An explicit spell status/use/timer survived, but its owner could not be resolved from reliable local context.");
                 if (state is not null && resolution is not null)
                 {
-                    bool ordinaryWord = spell.NeedsContext && state.Kind == "used" &&
+                    bool ordinaryWord = spell.Category == "Summoner" && spell.NeedsContext && state.Kind == "used" &&
+                        !(directOwners.Count > 0 && spell.Name is "Ghost" or "Cleanse" or "Barrier") &&
                         !Regex.IsMatch(clause, @"\bsummoner(?:s| spell)?\b", Rx) &&
                         !Regex.IsMatch(before, @"\b(?:used|burned|burnt|my|his|her|their)\s*$", Rx);
                     int? spellId = spell.Category == "Summoner" && !spell.Bundle ? catalog.Summoner(null, spell.Name)?.Id : null;
                     bool impossibleSelfCast = resolution.IsSelf && state.Kind == "used" && spellId.HasValue &&
                         resolution.Player.SpellIds.Count == 2 && !resolution.Player.SpellIds.Contains(spellId.Value);
                     if (!ordinaryWord && !impossibleSelfCast)
+                    {
                         AddFinding(u, spell.Match.Index, spell.Category, spell.Name, state, resolution, spell.Bundle,
                             uncertainReport: eventShorthand || ConfirmationTag(clause));
+                        if (!explicitSelf && !group.Applies && directOwners.Count > 1 && spell.AbilityOwner == null &&
+                            !spell.Bundle && PlayerKey(resolution.Player) == PlayerKey(directOwners[0].Player))
+                        {
+                            foreach (var coOwner in directOwners.Skip(1))
+                                AddFinding(u, spell.Match.Index, spell.Category, spell.Name, state, Named(coOwner), false,
+                                    uncertainReport: eventShorthand || ConfirmationTag(clause));
+                            // A later pronoun cannot safely pick one member of a named group.
+                            subjects.Remove(u.Speaker);
+                        }
+                    }
                 }
                 previous = spell; inherited = state; previousTarget = resolution;
+                previousOwners = !explicitSelf && !group.Applies && spell.AbilityOwner == null && !spell.Bundle &&
+                    directOwners.Count > 0 && resolution != null && PlayerKey(resolution.Player) == PlayerKey(directOwners[0].Player)
+                    ? directOwners : [];
             }
             foreach (var roam in RoamCandidates(u, mentions, players, roles, history, subjects, lanes))
                 AddFinding(u, roam.Index, "Roam", "Roam", new(roam.Kind, roam.Label), roam.Resolution, false);
@@ -640,7 +732,7 @@ internal static partial class CommsAnalysis
                     if (target.Length == 1 && target[0].Ally == false && target[0].Role == "jungle")
                     {
                         var m = local[0]; index = m.Index;
-                        resolution = new(target[0], "explicit", "Explicit enemy jungler plus location/activity.", m.Time);
+                        resolution = Named(m);
                     }
                     else if (target.Length == 0)
                     {
@@ -673,7 +765,7 @@ internal static partial class CommsAnalysis
         }
         // Keep self statements available while resolving nearby subjects, but
         // exclude the caller's own spells from reported callouts and counts.
-        return findings.Where(f => !IsSpellCall(f) || f.Scope != "Self")
+        return findings.Where(f => (!IsSpellCall(f) && f.Category != "Ability") || f.Scope != "Self")
             .OrderBy(f => f.AudioSeconds).ThenBy(f => f.Category, StringComparer.Ordinal).ToList();
 
         void AddFinding(Utterance u, int index, string category, string spell, CallState state, Resolution resolution, bool bundle, string trackingKind = "", bool uncertainReport = false)
@@ -684,12 +776,25 @@ internal static partial class CommsAnalysis
             string role = attribution.Role;
             var finding = new CommsAnalysisFinding
             {
-                AudioSeconds = at, GameSeconds = offset.HasValue ? at + offset.Value : null, Role = role, SpeakerId = u.Speaker, SpeakerAttribution = attribution.Method,
-                Category = category, Spell = spell, Target = p.Champion, TargetResolution = resolution.Method,
-                Scope = FindingScope(u, resolution, players, roles), TargetIsGroup = p.Role == "team", TrackingKind = trackingKind,
-                Call = state.Label, CallKind = state.Kind, TimerSeconds = state.Seconds, GenericSummonerBundle = bundle,
-                Text = u.Text, UsesCollapsedTiming = u.Collapsed,
-                Uncertain = uncertainReport || p.Generic || Regex.IsMatch(u.Text, @"\b(?:think|maybe|might|probably|perhaps|should|could|may|guessing|not sure)\b", Rx),
+                AudioSeconds = at,
+                GameSeconds = offset.HasValue ? at + offset.Value : null,
+                Role = role,
+                SpeakerId = u.Speaker,
+                SpeakerAttribution = attribution.Method,
+                Category = category,
+                Spell = spell,
+                Target = p.Champion,
+                TargetResolution = resolution.Method,
+                Scope = category == "Timer" ? "Team" : FindingScope(u, resolution, players, roles),
+                TargetIsGroup = p.Role == "team",
+                TrackingKind = trackingKind,
+                Call = state.Label,
+                CallKind = state.Kind,
+                TimerSeconds = state.Seconds,
+                GenericSummonerBundle = bundle,
+                Text = u.Text,
+                UsesCollapsedTiming = u.Collapsed,
+                Uncertain = uncertainReport || state.Uncertain || resolution.Inferred || p.Generic || Regex.IsMatch(u.Text, @"\b(?:think|maybe|might|probably|perhaps|should|could|may|guessing|not sure)\b", Rx),
             };
             if (!InGame(finding, duration)) return;
             string identity = u.Identity.Length > 0 ? u.Identity : "unknown:" + u.Start.ToString("R", CultureInfo.InvariantCulture);
@@ -705,27 +810,32 @@ internal static partial class CommsAnalysis
                     { findings.Remove(pair.Value); last.Remove(pair.Key); }
             }
             if (last.TryGetValue(key, out var prior) && at >= prior.AudioSeconds && at - prior.AudioSeconds <= RepeatSeconds &&
-                (category == "Jungle <15:00" && TrackingFacts(prior.Call) == TrackingFacts(state.Label) ||
+                (category == "Jungle <15:00" && prior.CallKind == state.Kind && TrackingFacts(prior.Call) == TrackingFacts(state.Label) ||
                     category == "Roam" && prior.CallKind == state.Kind && prior.Call == state.Label ||
                     category is not ("Jungle <15:00" or "Roam") && prior.CallKind == state.Kind &&
-                    (state.Kind is not ("cooldown" or "clock") || prior.TimerSeconds == state.Seconds || state.Kind == "cooldown" &&
+                    (state.Kind == "estimate" ? prior.Call == state.Label : state.Kind is not ("cooldown" or "clock") || prior.TimerSeconds == state.Seconds || state.Kind == "cooldown" &&
                         Math.Abs(prior.AudioSeconds + (prior.TimerSeconds ?? 0) - at - (state.Seconds ?? 0)) <= 2)))
             {
                 if (!prior.Text.Contains(u.Text, StringComparison.Ordinal)) prior.Text += "\n" + u.Text;
                 prior.UsesCollapsedTiming |= u.Collapsed;
                 return;
             }
-            finding.Subject = p.Champion + " · " + (category is "Jungle <15:00" or "Roam" ? state.Label : spell + " · called " + state.Label.ToLowerInvariant());
+            finding.Subject = p.Champion + " · " + (category is "Jungle <15:00" or "Roam" or "Timer"
+                ? state.Label : spell + " · " + state.Label);
             finding.Evidence = "Callout scope: " + ScopeName(finding.Scope) + ". " + resolution.Evidence + " Availability/location describes what was said; saved data does not verify its correctness.";
             if (trackingKind.Length > 0) finding.Evidence += " Tracking basis: " + trackingKind + ".";
             if (u.Overlap) finding.Evidence += " Speaker attribution: " + attribution.Method + ". This call is counted once, never copied to all overlap candidates.";
             if (uncertainReport) finding.Evidence += " A confirmation tag or predicate-free enemy event report leaves the interpretation uncertain.";
-            else if (finding.Uncertain && !p.Generic) finding.Evidence += " The speaker expressed uncertainty.";
+            else if (state.Uncertain && state.Kind is "cooldown" or "clock" or "estimate")
+                finding.Evidence += " The time is approximate or the spoken units are ambiguous.";
+            else if (finding.Uncertain && !p.Generic && !resolution.Inferred)
+                finding.Evidence += " The speaker expressed uncertainty.";
             if (u.Collapsed) finding.Evidence += " Some supporting words have collapsed timing; no speech duration was added.";
             if (bundle) finding.Evidence += " Unspecified summoner bundle counts once; individual spells are not invented.";
             finding.Id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(at.ToString("R", CultureInfo.InvariantCulture) + "|" + key + "|" + state.Kind)))[..24];
             findings.Add(finding); last[key] = finding;
-            if (u.Speaker.Length > 0 && !p.Generic) subjects[u.Speaker] = (resolution, at);
+            if (category != "Timer" && u.Speaker.Length > 0 && !p.Generic)
+                subjects[u.Speaker] = (resolution, at);
         }
     }
 }

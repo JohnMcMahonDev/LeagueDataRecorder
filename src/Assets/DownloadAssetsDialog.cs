@@ -23,7 +23,7 @@ internal sealed class DownloadAssetsDialog : Form
         string description = $"Missing components: {bytes / 1073741824d:0.00} GB to download. Existing local files are kept. You can stop and resume downloads.\n\n";
         description += assetIds.Contains("syncthing")
             ? "Syncthing is free and open source (MPL-2.0). Game data remains on the participating computers. Public discovery and encrypted relays help establish connections."
-            : "Components download from their upstream publishers. FFmpeg uses an LGPL build. Analysis runs locally. audEERING’s emotion model is CC BY-NC-SA 4.0 for non-commercial use; commercial use needs a separate license. Whisper and Silero use MIT; NeMo diarization uses OpenMDW 1.1.";
+            : "Components download from their upstream publishers. FFmpeg uses an LGPL build. Analysis runs locally. Whisper and Silero use MIT; NeMo diarization uses OpenMDW 1.1.";
         layout.Controls.Add(new Label { Dock = DockStyle.Fill, Text = description }, 0, 0);
         layout.Controls.Add(status, 0, 1); layout.Controls.Add(progress, 0, 2);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
@@ -37,7 +37,7 @@ internal sealed class DownloadAssetsDialog : Form
         close.Text = "Close";
         FormClosing += (_, _) => cancellation.Cancel();
     }
-    internal static void OpenNotices()
+    internal static void OpenNotices(bool riot = false)
     {
         using var viewer = new Form { Text = "Component licenses and notices", Width = 850, Height = 650, StartPosition = FormStartPosition.CenterParent };
         var files = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -46,18 +46,25 @@ internal sealed class DownloadAssetsDialog : Form
         string redistribution = Path.Combine(AppContext.BaseDirectory, "docs", "REDISTRIBUTION.md");
         if (File.Exists(redistribution)) paths.Add(redistribution);
         string noticeDirectory = Path.Combine(AppContext.BaseDirectory, "Notices");
-        if (Directory.Exists(noticeDirectory)) paths.AddRange(Directory.EnumerateFiles(noticeDirectory)
+        if (Directory.Exists(noticeDirectory)) paths.AddRange(Directory.EnumerateFiles(noticeDirectory, "*", SearchOption.AllDirectories)
             .Where(path => new[] { ".txt", ".md", ".rtf" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)).Order());
-        files.Items.AddRange(paths.Select(Path.GetFileName).Cast<object>().ToArray());
+        paths.RemoveAll(p => !File.Exists(p));
+        files.Items.AddRange(paths.Select(p => (object)Path.GetRelativePath(AppContext.BaseDirectory, p)).ToArray());
+        if (paths.Count == 0)
+        {
+            MessageBox.Show("League Data Recorder is independent of Riot Games. See https://www.riotgames.com/en/legal for Riot’s terms. Restore the Notices folder from the release for component licenses.");
+            return;
+        }
         files.SelectedIndexChanged += (_, _) =>
         {
             try
             {
+                if (files.SelectedIndex < 0) return;
                 string path = paths[files.SelectedIndex];
                 if (Path.GetExtension(path).Equals(".rtf", StringComparison.OrdinalIgnoreCase)) text.LoadFile(path);
                 else text.Text = File.ReadAllText(path);
             }
-            catch (IOException ex) { text.Text = "Notice could not be opened: " + ex.Message; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { text.Text = "Notice could not be opened: " + ex.Message; }
         };
         text.LinkClicked += (_, e) =>
         {
@@ -66,7 +73,7 @@ internal sealed class DownloadAssetsDialog : Form
                 catch (System.ComponentModel.Win32Exception) { }
         };
         viewer.Controls.Add(text); viewer.Controls.Add(files); AppTheme.Apply(viewer);
-        files.SelectedIndex = 0; viewer.ShowDialog();
+        files.SelectedIndex = riot ? Math.Max(0, paths.FindIndex(p => Path.GetFileName(p) == "Riot-Games.txt")) : 0; viewer.ShowDialog();
     }
     private async Task RunAsync()
     {

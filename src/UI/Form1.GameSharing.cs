@@ -52,7 +52,7 @@ public partial class Form1
         historyToolTip.SetToolTip(notices, "Component licenses, model usage terms, and Riot Games attribution.");
         var riotNotice = new LinkLabel { Text = "Riot Games attribution", AutoSize = true, Margin = new Padding(12, 9, 0, 0),
             LinkColor = AppTheme.Accent, ActiveLinkColor = AppTheme.Text, VisitedLinkColor = AppTheme.Accent };
-        riotNotice.LinkClicked += (_, _) => DownloadAssetsDialog.OpenNotices();
+        riotNotice.LinkClicked += (_, _) => DownloadAssetsDialog.OpenNotices(riot: true);
         bar.Controls.Add(riotNotice);
         devicesPageTab.Controls.Add(bar); bar.BringToFront();
         Shown += async (_, _) =>

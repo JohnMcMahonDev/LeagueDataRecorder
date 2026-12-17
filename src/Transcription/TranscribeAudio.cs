@@ -225,7 +225,18 @@ public static partial class TranscribeAudio
         bool refresh = false;
         bool refreshDiarization = false;
         bool recoverSavedSpeech = false;
-        if (existing is not null)
+        if (options.ReprocessSavedOnly && existing is null)
+            throw new InvalidDataException("No usable saved transcript. Use Transcribe to generate one.");
+        if (options.ReprocessSavedOnly && existing is not null)
+        {
+            string backup = existing.JsonPath + ".pre-spellmapper.bak";
+            if (!File.Exists(backup))
+            {
+                File.Copy(existing.JsonPath, backup);
+                log?.Invoke($"Saved the original transcript as {Path.GetFileName(backup)}.");
+            }
+        }
+        if (existing is not null && !options.ReprocessSavedOnly)
         {
             refreshDiarization = SavedSettingsSignature(existing, "diarization_settings_signature")
                 != DiarizationSettingsSignature(options);
@@ -354,8 +365,6 @@ public static partial class TranscribeAudio
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
-        EmotionAnalysisResult emotion = await EnsureEmotionAnalysisAsync(gamePath, transcript, options.Emotion,
-            options.FfmpegExecutable, log, cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -378,8 +387,7 @@ public static partial class TranscribeAudio
                     generated,
                     rolesPath,
                     false,
-                    null,
-                    emotion
+                    null
                 );
             }
             log?.Invoke(
@@ -396,10 +404,7 @@ public static partial class TranscribeAudio
                 )
                 .ConfigureAwait(false);
             log?.Invoke("Speaker roles saved.");
-            var emotionReport = CommsEmotion.TryRead(CommsEmotion.ReportPath(transcript.JsonPath));
-            if (options.Emotion.Enabled && CommsEmotion.Valid(emotionReport))
-                await CommsOutlook.SaveForTranscriptAsync(gamePath, transcript, emotionReport!, cancellationToken).ConfigureAwait(false);
-            return new RecordingTranscriptionResult(transcript, generated, rolesPath, true, null, emotion);
+            return new RecordingTranscriptionResult(transcript, generated, rolesPath, true, null);
         }
         catch (Exception ex)
             when (ex
@@ -419,8 +424,7 @@ public static partial class TranscribeAudio
                 generated,
                 rolesPath,
                 false,
-                ex.Message,
-                emotion
+                ex.Message
             );
         }
     }
@@ -599,8 +603,7 @@ public sealed record RecordingTranscriptionResult(
     bool TranscriptGenerated,
     string SpeakerRolesPath,
     bool SpeakerRolesGenerated,
-    string? SpeakerRoleError,
-    EmotionAnalysisResult? Emotion = null
+    string? SpeakerRoleError
 );
 
 #endregion
@@ -788,7 +791,16 @@ public static partial class TranscribeAudio
             if (samples.Length == 0)
                 throw new InvalidDataException("The recording contains no audio samples.");
 
-            List<AudioRange>? speech = null;
+            async Task<NativeDecode> DecodeAsync()
+            {
+                var regions = await FindSpeechAsync(samples, vadModelPath, threads, options.Vad, cancellationToken)
+                    .ConfigureAwait(false);
+                log?.Invoke($"Running Whisper on {regions.Count} speech region(s).");
+                return await TranscribeChunksAsync(samples, regions, whisperModelPath, prompt, threads,
+                    options, log, cancellationToken).ConfigureAwait(false);
+            }
+
+            NativeDecode decoded;
             if (existingRttm is not null)
             {
                 log?.Invoke("Reusing the existing RTTM; NeMo will not run again.");
@@ -818,6 +830,7 @@ public static partial class TranscribeAudio
                     Detail = "Existing RTTM reused; no NeMo inference ran for this job.",
                 };
                 options.ExecutionProgress?.Report(diarizationExecution);
+                decoded = await DecodeAsync().ConfigureAwait(false);
             }
             else
             {
@@ -825,13 +838,18 @@ public static partial class TranscribeAudio
                 var diarization = NemoRuntime.RunAsync(normalizedWav,
                     RequireFile(diarizationModelPath, "NeMo diarization model"),
                     workRttm, options, log, cancellationToken);
-                if (vadModelPath is not null && Environment.ProcessorCount >= 4)
+                if (options.ParallelInference)
                 {
-                    // The VAD reads normalized samples while the separate NeMo process reads the WAV.
-                    var detect = Task.Run(() => FindSpeechAsync(samples, vadModelPath, Math.Min(threads, 2),
-                        options.Vad, cancellationToken), cancellationToken);
-                    await Task.WhenAll(diarization, detect).ConfigureAwait(false);
-                    speech = await detect.ConfigureAwait(false);
+                    log?.Invoke("Running speech recognition alongside speaker diarization.");
+                    // Join both tasks before releasing the shared WAV and work directory, even on failure.
+                    var recognition = Task.Run(DecodeAsync, cancellationToken);
+                    await Task.WhenAll(diarization, recognition).ConfigureAwait(false);
+                    decoded = await recognition.ConfigureAwait(false);
+                }
+                else
+                {
+                    await diarization.ConfigureAwait(false);
+                    decoded = await DecodeAsync().ConfigureAwait(false);
                 }
                 diarizationExecution = await diarization.ConfigureAwait(false);
             }
@@ -843,28 +861,7 @@ public static partial class TranscribeAudio
                 .OrderBy(speaker => speaker, StringComparer.Ordinal)
                 .ToArray();
 
-            speech ??= await FindSpeechAsync(
-                    samples,
-                    vadModelPath,
-                    threads,
-                    options.Vad,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            log?.Invoke(
-                $"NeMo found {speakers.Length} speaker(s). Running Whisper on {speech.Count} speech region(s)."
-            );
-            NativeDecode decoded = await TranscribeChunksAsync(
-                    samples,
-                    speech,
-                    whisperModelPath,
-                    prompt,
-                    threads,
-                    options,
-                    log,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            log?.Invoke($"Assigning {speakers.Length} detected speakers to the transcript.");
             List<WordResult> words = decoded.Words;
             if (decoded.DtwActive)
                 TranscriptAlignment.ConstrainChunkOrder(words);
@@ -934,7 +931,8 @@ public static partial class TranscribeAudio
                         ))
                         .ToArray(),
                     vocabulary,
-                    cancellationToken
+                    cancellationToken,
+                    log
                 );
                 log?.Invoke(result.PostProcessing!.Summary);
             }
@@ -951,9 +949,6 @@ public static partial class TranscribeAudio
                 cancellationToken.ThrowIfCancellationRequested();
                 SaveOutputs(stagedJson, jsonPath, stagedRttm, rttmPath);
             }
-            if (!options.DeferPostProcessing)
-                await EnsureEmotionAnalysisAsync(options.PostProcessing.GamePath ?? audioPath, result,
-                    options.Emotion, options.FfmpegExecutable, log, cancellationToken).ConfigureAwait(false);
             return result;
         }
         finally
@@ -1731,10 +1726,11 @@ public sealed record TranscriptionOptions
     public string FfmpegExecutable { get; init; } = AssetPaths.Resolve("tools/ffmpeg/bin/ffmpeg.exe");
     public string NemoSpeechExecutable { get; init; } = AssetPaths.Resolve("runtime/nemo/bin/nemo-speech.exe");
     public string DiarizationModelPath { get; init; } = AssetPaths.Resolve("models/Nemotron-3-Diarization.q8_0.gguf");
-    public string WhisperModelPath { get; init; } = AssetPaths.Resolve("models/ggml-large-v3-q5_0.bin");
+    public string WhisperModelPath { get; init; } = AssetPaths.Resolve("models/ggml-medium-q5_0.bin");
     public string VadModelPath { get; init; } = AssetPaths.Resolve("models/ggml-silero-v6.2.0.bin");
     public string Language { get; init; } = "en";
-    public int BeamSize { get; init; } = 5;
+    public bool ParallelInference { get; init; } = true;
+    public int BeamSize { get; init; } = 3;
     public int ChunkSeconds { get; init; } = 30;
     public int OverlapSeconds { get; init; } = 3;
     public int CpuThreads { get; init; }
@@ -1763,13 +1759,13 @@ public sealed record TranscriptionOptions
 
     // The normal pipeline reuses RTTM when upgrading an existing transcript to native DTW.
     public string? ReuseExistingRttmPath { get; init; }
+    public bool ReprocessSavedOnly { get; init; }
     public bool ForceRegenerateTranscript { get; init; }
     internal string? ReusedDiarizationSignature { get; init; }
     internal double ReusedRttmShiftSeconds { get; init; }
     internal double? ReusedRttmAudioTimelineShiftSeconds { get; init; }
     public TranscriptAlignmentOptions Alignment { get; init; } = new();
     public TranscriptPostProcessingOptions PostProcessing { get; init; } = new();
-    public EmotionInferenceOptions Emotion { get; init; } = new();
 
     // The recording pipeline cleans both new and reused transcripts in one shared step.
     internal bool DeferPostProcessing { get; init; }
@@ -1802,25 +1798,27 @@ public sealed record DiarizationSegmentationOptions
 /// <summary>Only user-editable inference preferences; no output paths or runtime callbacks.</summary>
 public sealed record TranscriptionSettings
 {
+    public bool SpellMapperEnabled { get; init; } = true;
     public bool CallDetectionEnabled { get; init; } = true;
-    public int BeamSize { get; init; } = 5;
+    public bool ParallelInference { get; init; } = true;
+    public int BeamSize { get; init; } = 3;
     public int ChunkSeconds { get; init; } = 30;
     public int OverlapSeconds { get; init; } = 3;
     public bool EnableVad { get; init; } = true;
     public SpeechDetectionOptions Vad { get; init; } = new();
     public DiarizationSegmentationOptions Diarization { get; init; } = new();
-    public EmotionInferenceOptions Emotion { get; init; } = new();
     public bool RetryRepetitiveChunks { get; init; } = true;
 
     public TranscriptionOptions ToOptions() => new()
     {
+        PostProcessing = new() { SpellMapperEnabled = SpellMapperEnabled },
+        ParallelInference = ParallelInference,
         BeamSize = BeamSize,
         ChunkSeconds = ChunkSeconds,
         OverlapSeconds = OverlapSeconds,
         EnableVad = EnableVad,
         Vad = Vad,
         Diarization = Diarization,
-        Emotion = Emotion,
         RetryRepetitiveChunks = RetryRepetitiveChunks,
     };
 
@@ -1836,8 +1834,6 @@ public static partial class TranscribeAudio
         ArgumentOutOfRangeException.ThrowIfNegative(options.OverlapSeconds);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(options.OverlapSeconds, options.ChunkSeconds);
         TranscriptAlignment.Validate(options.Alignment, options.OverlapSeconds);
-        if (options.Emotion is null) throw new ArgumentException("Emotion analysis settings are required.");
-        options.Emotion.Validate();
         if (options.Vad is null || options.Diarization is null)
             throw new ArgumentException("Speech detection and diarization settings are required.");
         static bool Probability(double value) => double.IsFinite(value) && value > 0 && value < 1;
@@ -1856,7 +1852,8 @@ public static partial class TranscribeAudio
 
     internal static string TranscriptionSettingsSignature(TranscriptionOptions options) => SettingsHash(new
     {
-        DecodingPolicyVersion = 2,
+        DecodingPolicyVersion = 3,
+        TeamHints = LocalLeagueTerms.Hints,
         Alignment = TranscriptAlignment.Signature(options),
         ModelStamp = TranscriptAlignment.ModelStamp(options),
         options.EnableVad, options.Vad, options.RetryRepetitiveChunks,
@@ -2054,10 +2051,7 @@ public sealed class TranscriptAlignmentReport
     public int RetainedWords { get; init; }
     public string Message { get; init; } = "";
     public DateTimeOffset CompletedUtc { get; init; } = DateTimeOffset.UtcNow;
-    public List<AlignmentReview> Review { get; init; } = new();
 }
-
-public sealed record AlignmentReview(int FirstWord, int LastWord, string Reason);
 
 internal static class TranscriptAlignment
 {
@@ -2384,18 +2378,6 @@ internal static class TranscriptAlignment
     {
         int count = words.Count(w => w.TimingSource == "whisper_dtw");
         int estimated = words.Count(w => w.TimingSource == "dtw_fallback_estimate");
-        var reviews = new List<AlignmentReview>();
-        for (int i = 0; i < words.Count; i++)
-        {
-            if (words[i].TimingSource == "whisper_dtw")
-                continue;
-            string reason =
-                words[i].DtwFallbackReason ?? words[i].TimingSource ?? "ordinary_token_timing";
-            if (reviews.Count > 0 && reviews[^1].LastWord == i - 1 && reviews[^1].Reason == reason)
-                reviews[^1] = reviews[^1] with { LastWord = i };
-            else
-                reviews.Add(new(i, i, reason));
-        }
         return new()
         {
             Status =
@@ -2414,7 +2396,6 @@ internal static class TranscriptAlignment
             AlignedWords = count,
             EstimatedWords = estimated,
             RetainedWords = words.Count - count - estimated,
-            Review = reviews,
             Message =
                 $"Native DTW: {count}/{words.Count} words use DTW-derived boundaries; {estimated} constrained fallback times; {words.Count - count - estimated} ordinary timings. Word boundaries are estimates, not calibrated accuracy scores."
                 + (warning is null ? "" : " " + warning),

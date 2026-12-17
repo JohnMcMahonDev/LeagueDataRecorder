@@ -76,8 +76,7 @@ internal static class RecordingCatalog
             {
                 if (!analysis && pattern == "*" && file.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
                     !ListInputs.Any(s => file.Name.EndsWith(s, StringComparison.OrdinalIgnoreCase))) continue;
-                if (file.Name.EndsWith("_CommsAnalysis.json", StringComparison.OrdinalIgnoreCase) ||
-                    file.Name.EndsWith("_CommsOutlook.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (file.Name.EndsWith("_CommsAnalysis.json", StringComparison.OrdinalIgnoreCase)) continue;
                 hash.Add(file.Name);
                 hash.Add(file.Length);
                 hash.Add(file.LastWriteTimeUtc.Ticks);

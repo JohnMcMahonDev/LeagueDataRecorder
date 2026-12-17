@@ -268,6 +268,14 @@ public partial class Form1
         list.SuspendLayout();
         bool grouped = mode is 0 or 6;
         CardKind? previous = null;
+        var trends = developmentTrends.ToDictionary(t => t.Metric.Key);
+        var videos = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool HasVideo(string path)
+        {
+            if (!videos.TryGetValue(path, out bool found))
+                videos[path] = found = File.Exists(path + "_Video.mp4");
+            return found;
+        }
         foreach (var item in selected)
         {
             if (grouped && item.Kind is CardKind kind && kind != previous)
@@ -283,8 +291,10 @@ public partial class Form1
                 };
                 list.Controls.Add(header);
             }
+            var sample = GameExample.ForCard(item.Trend, item.Kind, item.Pattern, trends, HasVideo);
             var tile = new DevelopmentTile(item.Trend, item.Goal, targets, catalog,
-                () => EditDevelopmentTarget(item.Trend.Metric.Key, item.Pattern), developmentAdd.Enabled, item.Pattern);
+                () => EditDevelopmentTarget(item.Trend.Metric.Key, item.Pattern), developmentAdd.Enabled, item.Pattern,
+                sample == null ? null : async () => await ShowExampleAsync(sample), sample?.Hint, sample?.Time != null);
             list.Controls.Add(tile);
         }
         if (selected.Length == 0)

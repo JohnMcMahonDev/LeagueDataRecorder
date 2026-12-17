@@ -4,9 +4,9 @@ namespace League_Data_Recorder;
 
 internal static partial class CommsAnalysis
 {
-    internal const string RoamCountingRule = "Roam calls: stated lane rotations, ganks, lane swaps, teammate-join plans, enemy non-jungler movement warnings and explicit lane MIA/missing warnings. A missing warning has a distinct kind and never asserts an actual roam or invented destination/actor. Counts belong to the caller. Bare sightings, waves moving, camp clears, recalls, fight footwork and retrospective/quoted plans are excluded. Same-caller repeats of the same actor/destination or missing lane within 4s count once.";
+    internal const string RoamCountingRule = "Roam calls: stated lane rotations, ganks, lane swaps, teammate-join plans, enemy non-jungler movement warnings and missing warnings. A warning alone gives no destination. Role shorthand is tentative, and missing enemy junglers are counted under Tracking. Counts belong to the caller. Bare sightings, waves moving, camp clears, recalls, fight footwork and retrospective/quoted plans are excluded. Same-caller repeats of the same actor/destination or missing lane within 4s count once.";
     private sealed record RoamCandidate(int Index, string Label, string Kind, Resolution Resolution);
-    private const string RoamVerb = @"(?:roam(?:ing)?|rotat(?:e|ing)|gank(?:ing)?|com(?:e|ing)|go(?:ing)?|walk(?:ing)?|run(?:ning)?|mov(?:e|ing)|head(?:ing)?|look(?:ing)?(?:\s+for\s+(?:an?\s+)?gank)?)";
+    private const string RoamVerb = @"(?:roam(?:s|ing|ed)?|rotat(?:es?|ing|ed)|gank(?:ing)?|com(?:e|ing)|go(?:ing)?|walk(?:ing)?|run(?:ning)?|mov(?:e|ing)|head(?:ing)?|look(?:ing)?(?:\s+for\s+(?:an?\s+)?gank)?)";
 
     private static IEnumerable<RoamCandidate> RoamCandidates(Utterance u, List<Mention> mentions, List<Player> players,
         IReadOnlyDictionary<string, string> roles, List<Focus> history,
@@ -18,37 +18,22 @@ internal static partial class CommsAnalysis
         {
             @"\b(?<verb>" + RoamVerb + @")\s+(?:(?:straight|back|up|down|over|right|just|towards?|to|at|into|the|lane|for|gank|all|you|guys)\s+){0,7}(?<lane>top|mid|middle|bot|bottom)\b",
             @"\b(?<verb>com(?:e|ing)|walk(?:ing)?|run(?:ning)?|mov(?:e|ing)|head(?:ing)?)\s+(?:(?:straight|back|up|down|over|right|just)\s+){0,5}to\s+(?<join>you(?:\s+guys)?|our\s+team)\b",
-            @"\b(?<verb>roam(?:ing)?|rotat(?:e|ing))(?=\s*[.!?;]*\s*$)"
+            @"\b(?<verb>roam(?:s|ing|ed)?|rotat(?:es?|ing|ed))(?=\s*[.!?;]*\s*$)"
         };
         var emitted = new HashSet<string>(StringComparer.Ordinal);
-        foreach (Match warning in Regex.Matches(text, @"\b(?<lane>top|mid|middle|bot|bottom|jungle)\s+(?:is\s+)?(?:MIA|missing)\b", Rx))
-        {
-            var bounds = ClauseBounds(text, warning);
-            string clause = text[bounds.Start..bounds.End], before = text[bounds.Start..warning.Index];
-            if (Question(clause) || Regex.IsMatch(before, @"\b(?:not|never)\s*$|\b(?:if|unless|suppose|imagine)\b", Rx) ||
-                Regex.IsMatch(clause, @"\b(?:last|previous)\s+(?:game|match)\b", Rx)) continue;
-            string lane = warning.Groups["lane"].Value.ToLowerInvariant() switch
-            { "bottom" => "bot", "middle" => "mid", var value => value };
-            bool? ally = Regex.IsMatch(before, @"\b(?:our|allied)\s*$", Rx) ? true :
-                Regex.IsMatch(before, @"\b(?:enemy|their|opposing)\s*$", Rx) ? false : null;
-            var group = new Player { Champion = char.ToUpperInvariant(lane[0]) + lane[1..] + " lane (actors unspecified)",
-                Role = "team", Generic = true, Ally = ally, Team = ally == true ? -2 : ally == false ? -1 : 0 };
-            string label = char.ToUpperInvariant(lane[0]) + lane[1..] + " missing; destination unknown";
-            if (emitted.Add("missing|" + lane)) yield return new(warning.Index, label, "missing_warning",
-                new(group, "lane missing warning", "An explicit lane missing/MIA warning was stated. No actor or roam destination was inferred.", u.At(warning.Index).Word.Start));
-        }
         foreach (string pattern in patterns)
             foreach (Match m in Regex.Matches(text, pattern, Rx))
             {
                 var bounds = ClauseBounds(text, m);
+                if (bounds.Start > 0 && Regex.IsMatch(text[..bounds.Start], @"\b(?:missing|mia)\s*,\s*$", Rx)) bounds.Start = 0;
                 int originalLeft = bounds.Start;
                 foreach (Match split in Regex.Matches(text[originalLeft..m.Index], @"\b(?:and|but|then)\s+(?:then\s+)?(?=(?:i|we|you|he|she|they)\b)", Rx))
                     bounds = (originalLeft + split.Index + split.Length, bounds.End);
                 string clause = text[bounds.Start..bounds.End], before = text[bounds.Start..m.Index];
                 if (Regex.IsMatch(clause, @"^\s*(?:(?:yeah|oh|okay)[,\s]+)*(?:where|why|when|what|who|is|are|was|were|did|does)\b", Rx) ||
-                    Regex.IsMatch(before, @"\b(?:was|were|don't|do not|not|can't|cannot|won't)\b", Rx)) continue;
+                    Regex.IsMatch(before, @"\b(?:if|unless|when|was|were|don't|do not|not|can't|cannot|won't|isn't|aren't|doesn't|didn't|wasn't|weren't|never)\b", Rx)) continue;
                 string rest = text[(m.Index + m.Length)..bounds.End];
-                if (m.Groups["lane"].Success && Regex.IsMatch(rest, @"^\s+(?:side|jungle|camps?|buff|wave|tower|turret|inhibitor)\b", Rx)) continue;
+                if (m.Groups["lane"].Success && Regex.IsMatch(rest, @"^\s+(?:side|jungle|camps?|buff|wave|tower|turret|inhibitor|crab|scuttle|raptors?|krugs|gromp|grubs|herald|dragon|drake|drag|baron)\b", Rx)) continue;
                 bool own = SelfSpellOwner(before) || Regex.IsMatch(before, @"\bi(?:'d| would)\s+like\s+to\s*$", Rx);
                 Resolution? actor;
                 if (own)
@@ -60,7 +45,8 @@ internal static partial class CommsAnalysis
                 }
                 else if (Regex.IsMatch(before, @"\b(?:we|you)(?:'re|'ll)?\s+(?:(?:guys|all|can|should|will|just|wanna|want to|gonna|going to|are)\s+)*$", Rx))
                     actor = new(TeamTarget(true, players), "team rotation request", "Explicit plural/team rotation; individual movers are not invented.", u.At(m.Index).Word.Start);
-                else actor = Resolve(u, m, bounds, mentions, players, roles, history, subjects, lanes);
+                else actor = RoleBefore(u, bounds.Start, m.Index, players) ??
+                    Resolve(u, m, bounds, mentions.Where(x => x.Index < m.Index).ToList(), players, roles, history, subjects, lanes);
                 if (actor is null && (Regex.IsMatch(before, @"\b(?:we|you)(?:\s+guys)?\b", Rx) ||
                     !Regex.IsMatch(before, @"\bi\b", Rx) && Regex.IsMatch(before, ObjectiveLeadPattern, Rx)))
                     actor = new(TeamTarget(true, players), "team rotation request", "Explicit team/teammate rotation instruction; individual movers are not invented.", u.At(m.Index).Word.Start);

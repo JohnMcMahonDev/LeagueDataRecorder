@@ -19,7 +19,7 @@ internal static class CommsAnalysisCache
         {
             if (info.Type != typeof(CommsAnalysisReport)) return;
             for (int i = info.Properties.Count - 1; i >= 0; i--)
-                if (info.Properties[i].Name is nameof(CommsAnalysisReport.Findings) or nameof(CommsAnalysisReport.Fights)
+                if (info.Properties[i].Name is nameof(CommsAnalysisReport.Fights)
                     or nameof(CommsAnalysisReport.Notes)) info.Properties.RemoveAt(i);
         });
         return new(Options) { TypeInfoResolver = resolver };
@@ -27,14 +27,14 @@ internal static class CommsAnalysisCache
 
     // File metadata is sufficient to detect normal edits without reading large WAVs
     // or parsing every transcript just to reopen the Analysis tab.
-    private static string Stamp(string gamePath, string transcriptPath, bool calls, bool outlook)
+    private static string Stamp(string gamePath, string transcriptPath, bool calls)
     {
         var paths = new List<string> { gamePath + "_ParsedPostGameData.json", gamePath + "_ParsedGameData.json",
             gamePath + "_PostGameData.json", gamePath + "_DraftData.json",
             gamePath + "_game_context.json", gamePath + "_Audio_game_context.json",
             gamePath + "_Audio.rttm", gamePath + "_MediaTiming.json", VideoReviewTiming.PathFor(gamePath), gamePath + "_Audio.wav",
             MatchTimelineStore.DetailsPath(gamePath), MatchTimelineStore.TimelinePath(gamePath),
-            AssetPaths.Resolve("league_aliases.json") };
+            AssetPaths.Resolve("league_aliases.json"), LocalLeagueTerms.PathName };
         foreach (string path in new[] { transcriptPath, gamePath + "_transcript.json", gamePath + "_Audio_transcript.json" })
         {
             string stem = Path.GetFileNameWithoutExtension(path);
@@ -42,9 +42,8 @@ internal static class CommsAnalysisCache
             paths.Add(path);
             paths.Add(Path.ChangeExtension(path, ".rttm"));
             paths.Add(Path.Combine(Path.GetDirectoryName(path)!, stem + "_speaker_roles.json"));
-            paths.Add(CommsEmotion.ReportPath(path));
         }
-        var text = new StringBuilder($"{CommsAnalysisReport.CurrentVersion}|{calls}|{outlook}\n");
+        var text = new StringBuilder($"{CommsAnalysisReport.CurrentVersion}|{calls}\n");
         foreach (string path in paths.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
         {
             var file = new FileInfo(path);
@@ -55,7 +54,7 @@ internal static class CommsAnalysisCache
     }
 
     internal static async Task<CommsAnalysisReport?> GetAsync(string gamePath, string transcriptPath,
-        Func<Task<TranscriptionResult?>> readTranscript, bool calls, bool outlook,
+        Func<Task<TranscriptionResult?>> readTranscript, bool calls,
         CancellationToken token = default, bool force = false, bool statsOnly = false)
     {
         var gate = Gates.GetOrAdd(Path.GetFullPath(gamePath), _ => new SemaphoreSlim(1, 1));
@@ -65,7 +64,7 @@ internal static class CommsAnalysisCache
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 token.ThrowIfCancellationRequested();
-                string stamp = Stamp(gamePath, transcriptPath, calls, outlook);
+                string stamp = Stamp(gamePath, transcriptPath, calls);
                 if (!force && File.Exists(gamePath + "_CommsAnalysis.json"))
                 {
                     try
@@ -73,7 +72,7 @@ internal static class CommsAnalysisCache
                         using var input = File.OpenRead(gamePath + "_CommsAnalysis.json");
                         var saved = JsonSerializer.Deserialize<CommsAnalysisReport>(input, statsOnly ? StatsOptions : Options);
                         if (saved is { Version: CommsAnalysisReport.CurrentVersion } && saved.InputStamp == stamp &&
-                            saved.CallDetectionEnabled == calls && saved.OutlookEnabled == outlook)
+                            saved.CallDetectionEnabled == calls)
                             return saved;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
@@ -86,12 +85,12 @@ internal static class CommsAnalysisCache
                 var catalog = await LeagueAliasCatalog.LoadAsync(cancellationToken: token).ConfigureAwait(false);
                 // Loading the transcript may have created speaker labels. Avoid an expensive
                 // analysis pass when any inputs have already changed during that step.
-                if (stamp != Stamp(gamePath, transcriptPath, calls, outlook)) continue;
+                if (stamp != Stamp(gamePath, transcriptPath, calls)) continue;
                 var report = CommsAnalysis.Analyze(gamePath, transcript, roles, catalog, token,
-                    detectCalls: calls, includeOutlook: outlook);
+                    detectCalls: calls);
                 token.ThrowIfCancellationRequested();
                 // A concurrent transcription/timing edit must not mark a mixed report current.
-                if (stamp != Stamp(gamePath, transcriptPath, calls, outlook)) continue;
+                if (stamp != Stamp(gamePath, transcriptPath, calls)) continue;
                 report.InputStamp = stamp;
                 CommsAnalysis.SaveReport(gamePath, report);
                 return report;

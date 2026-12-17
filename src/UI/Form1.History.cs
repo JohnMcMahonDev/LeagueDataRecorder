@@ -234,6 +234,9 @@ public partial class Form1
         var selected = GetSelectedRecording();
         bool hasSelection = selected != null;
         bool saved = selected != null && TranscribeAudio.TranscriptCandidates(selected.Name, GetTranscriptOutputPath(selected.Name)).Any(File.Exists);
+        if (reprocessTranscriptMenuItem is not null)
+            reprocessTranscriptMenuItem.Enabled = saved && transcribingGamePath is null && !checkingAcceleration
+                && !deletingRecording && !editingSpeakerRoles && !shuttingDownServices;
         bool redo = saved && File.Exists(selected!.Name + "_Audio.wav");
         transcribeButton.Text = transcribeButton.AccessibleName =
             selected != null && selected.Name == transcribingGamePath ? "Transcribing…" :
@@ -834,7 +837,10 @@ public partial class Form1
         }
     }
 
-    private async void transcribeButton_Click(object? sender, EventArgs e)
+    private async void transcribeButton_Click(object? sender, EventArgs e) =>
+        await RunTranscriptAsync(savedOnly: false);
+
+    private async Task RunTranscriptAsync(bool savedOnly)
     {
         ListViewItem? selected = GetSelectedRecording();
         if (
@@ -867,15 +873,11 @@ public partial class Form1
                 }
             });
 
-            void RetryTranscript()
-            {
-                if (GetSelectedRecording()?.Name == gamePath) transcribeButton.PerformClick();
-                else tabControl1.SelectedTab = historyPageTab;
-            }
             string transcriptOutputPath = GetTranscriptOutputPath(gamePath);
             var transcriptionOptions = CreateUiTranscriptionOptions(gamePath) with
             {
-                ForceRegenerateTranscript = File.Exists(gamePath + "_Audio.wav") &&
+                ReprocessSavedOnly = savedOnly,
+                ForceRegenerateTranscript = !savedOnly && File.Exists(gamePath + "_Audio.wav") &&
                     TranscribeAudio.TranscriptCandidates(gamePath, transcriptOutputPath).Any(File.Exists)
             };
             SetTranscriptionStatus($"{match} · Checking saved enemy picks…", MutedText);
@@ -919,18 +921,20 @@ public partial class Form1
                 string transcriptAction = result.TranscriptGenerated
                     ? "Transcript generated"
                     : "Transcript reused";
+                if (result.Transcript.PostProcessing is { } report)
+                    transcriptAction += report.SpellMapperStatus switch
+                    {
+                        "completed" => $" · SpellMapper applied {report.SpellMapperCorrections} edits",
+                        "skipped" or "failed" => " · SpellMapper skipped (see log)",
+                        _ => ""
+                    };
                 string rolesAction = result.SpeakerRolesGenerated
                     ? "speaker roles generated"
                     : "existing speaker roles kept";
-                string toneAction = !transcriptionOptions.Emotion.Enabled ? "Outlook inference disabled"
-                    : result.Emotion?.Error is not null ? "Comms Tone unavailable (see log / model setup)"
-                    : result.Emotion?.Generated == true ? "Comms Tone generated" : "Comms Tone current";
-                if (result.Emotion?.Error is { } error)
-                    Recovery("Outlook unavailable", error, "Retry", RetryTranscript);
                 if (result.SpeakerRoleError == null)
                     SetTranscriptionStatus(
-                        $"{match} · {transcriptAction}, post-processing saved; {rolesAction}; {toneAction}.",
-                        result.Emotion?.Error is null ? SuccessText : MutedText
+                        $"{match} · {transcriptAction}, post-processing saved; {rolesAction}.",
+                        SuccessText
                     );
                 else
                     SetTranscriptionStatus(
@@ -947,7 +951,7 @@ public partial class Form1
                 SetTranscriptionStatus($"{match} · Transcript processing failed.", ErrorText);
                 Recovery("Transcript processing failed", ex.Message, "Retry", () =>
                 {
-                    if (GetSelectedRecording()?.Name == gamePath) transcribeButton.PerformClick();
+                    if (GetSelectedRecording()?.Name == gamePath) _ = RunTranscriptAsync(savedOnly);
                     else tabControl1.SelectedTab = historyPageTab;
                 });
             }

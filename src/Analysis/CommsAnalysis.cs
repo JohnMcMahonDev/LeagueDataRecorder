@@ -7,12 +7,10 @@ namespace League_Data_Recorder;
 
 internal sealed class CommsAnalysisReport
 {
-    public const int CurrentVersion = 27;
+    public const int CurrentVersion = 29;
     public VoiceMoments Voice { get; set; } = new();
     public string InputStamp { get; set; } = "";
     public bool CallDetectionEnabled { get; set; } = true;
-    public bool OutlookEnabled { get; set; } = true;
-    public CommsOutlookReport? Outlook { get; set; }
     public int Version { get; set; } = CurrentVersion;
     public bool HasTimedWords { get; set; }
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
@@ -24,7 +22,7 @@ internal sealed class CommsAnalysisReport
     public string ObjectiveMethod { get; set; } = CommsAnalysis.ObjectiveCountingRule;
     public string RoamMethod { get; set; } = CommsAnalysis.RoamCountingRule;
     public string CalloutMethod { get; set; } = "Spell and tracking callouts: " + CommsAnalysis.SummonerCountingRule + " " + CommsAnalysis.UltimateCountingRule + " " + CommsAnalysis.JungleCountingRule +
-        " The caller's own spell callouts are excluded. Text fragments are reconstructed independently of speech duration. Named target context expires 8s after the supporting statement. Ambiguous spell owners remain explicitly unresolved. Information questions, praise and past hypotheticals are excluded; declarative confirmation tags and named enemy event shorthand are marked uncertain. Tracking can use audio timestamps when the game clock is unavailable. Callouts are attributed once using consistent word speakers and non-overlap anchors; unresolved overlap remains separate. Counts describe what was said, not verified cooldowns or accuracy.";
+        " Basic ability reports include Q, W, E and Hexflash. Objective timers are separate from team instructions. The caller's own spell callouts are excluded. Text fragments are reconstructed independently of speech duration. Named target context expires 8s after the supporting statement. Ambiguous spell owners remain explicitly unresolved. Information questions, praise and past hypotheticals are excluded; declarative confirmation tags and named enemy event shorthand are marked uncertain. Tracking can use audio timestamps when the game clock is unavailable. Callouts are attributed once using consistent word speakers and non-overlap anchors; unresolved overlap remains separate. Counts describe what was said, not verified cooldowns or accuracy.";
     public List<string> Notes { get; set; } = new();
     public List<CommsAnalysisPlayer> Players { get; set; } = new();
     public List<CommsFightWindow> Fights { get; set; } = new();
@@ -102,10 +100,20 @@ internal static partial class CommsAnalysis
     internal const string SummonerCountingRule = "Summoner Spell Timer Callout: explicit spell availability, use, applied effect or a timer. The caller's own spells are excluded. Unresolved owners/sides remain Unknown; an affected target is not assumed to be the caster. Same-caller repeats within 4s count once; a collective/unspecified summoner bundle counts once.";
     internal const string UltimateCountingRule = "Ult Timer Callout: ultimate availability, reported use or a timer. The caller's own ultimate is excluded. Unresolved owners remain labeled. Same-caller repeats within 4s count once.";
     // The saved category key remains 'Jungle <15:00' for existing filters/exports.
-    internal const string JungleCountingRule = "Tracking: enemy jungle routes, camps, objectives, rotations or inferred map positions throughout the game. Bare sightings in lane, here/on-me calls and wave help are excluded. Repeated facts within 4s count once.";
+    internal const string JungleCountingRule = "Tracking: enemy jungle routes, camps, objectives, rotations or inferred map positions throughout the game. Sightings, missing calls and pathing count. Wave requests alone are excluded. Repeated facts within 4s count once.";
     internal const string EnemyCountingRule = "Enemy callouts report opponents' summoner or ultimate availability, use or timer. A team-wide call counts once; individual targets are not invented.";
     internal static string ScopeName(string scope) => scope switch { "Ally" => "Allied teammate", "Team" => "Team objective", "Unknown" => "Unknown side", _ => scope };
     internal static bool IsSpellCall(CommsAnalysisFinding finding) => finding.Category is "Summoner" or "Ultimate";
+    // Cross-category views must still work with every speaker and side filter.
+    internal static bool MatchesFilter(CommsAnalysisFinding finding, string filter) => filter switch
+    {
+        "" => true,
+        "Missing" => finding.CallKind == "missing_warning",
+        "Timers" => finding.Category == "Timer" || finding.CallKind is "cooldown" or "clock" or "estimate",
+        "Needs review" => finding.Uncertain,
+        "Summoners and ultimates" => IsSpellCall(finding),
+        _ => finding.Category == filter
+    };
     internal static string TopicName(string category) => category switch
     {
         "Summoner" => "Summoner Spell Timer Callout",
@@ -113,10 +121,12 @@ internal static partial class CommsAnalysis
         "Jungle <15:00" => "Tracking",
         "Objective" => "Objective call",
         "Roam" => "Roam call",
+        "Timer" => "Objective timer",
+        "Ability" => "Basic ability",
         _ => category,
     };
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
-    private static readonly RegexOptions Rx = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const RegexOptions Rx = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private sealed record Spell(string Name, string Pattern, bool NeedsContext = false);
     private static readonly Spell[] Spells =
     [
@@ -140,15 +150,16 @@ internal static partial class CommsAnalysis
         internal HashSet<int> SpellIds = new();
         internal bool Generic;
         internal string[] Aliases = [];
+        internal string[] CallSpellings = [];
     }
     private sealed record Kill(double Time, HashSet<Player> Participants, int? KillerTeam, Player? Killer, Player? Victim);
     internal static CommsAnalysisReport Analyze(string gamePath, TranscriptionResult transcript,
         IReadOnlyDictionary<string, string> roles, LeagueAliasCatalog catalog, CancellationToken token = default,
-        bool detectCalls = true, bool includeOutlook = true)
+        bool detectCalls = true)
     {
         token.ThrowIfCancellationRequested();
         var report = new CommsAnalysisReport { Game = Path.GetFileName(gamePath), Transcript = transcript.JsonPath,
-            CallDetectionEnabled = detectCalls, OutlookEnabled = includeOutlook };
+            CallDetectionEnabled = detectCalls };
         if (!detectCalls) report.Notes.Add("Call detection is disabled in Settings → Analysis.");
         using var post = ReadOptional(gamePath + "_ParsedPostGameData.json", report);
         using var live = ReadOptional(gamePath + "_ParsedGameData.json", report);
@@ -218,7 +229,7 @@ internal static partial class CommsAnalysis
                     (offset == null || line.Start + offset >= 0 && (duration is not > 0 || line.Start + offset <= duration)))
                 .ToArray();
             if (lines.Select(line => line.Speaker).Distinct().Take(2).Count() == 2)
-                report.Voice.ConflictingCalls = TranscriptTools.Bookmarks(lines, opposingOnly: true).Count;
+                report.Voice.ConflictingCalls = TranscriptTools.CountOpposingCalls(lines);
         }
         report.Findings = detectCalls
             ? DetectAllCallouts(transcript.Words ?? [], roles, players, catalog, offset, duration, token) : [];
@@ -235,8 +246,6 @@ internal static partial class CommsAnalysis
             row.RoamCalls = report.Findings.Count(f => f.Role == row.Role && f.Category == "Roam");
         }
         report.Findings = report.Findings.OrderBy(f => f.AudioSeconds).ThenBy(f => f.Category, StringComparer.Ordinal).ToList();
-        report.Outlook = includeOutlook ? CommsOutlook.Read(gamePath, transcript, roles)
-            : CommsOutlook.Empty("Outlook inference is disabled in Settings → Analysis.");
         return report;
     }
 
@@ -508,7 +517,6 @@ internal static partial class CommsAnalysis
     internal static void SaveReport(string gamePath, CommsAnalysisReport report)
     {
         SaveJson(gamePath + "_CommsAnalysis.json", report);
-        if (report.Outlook is not null) CommsOutlook.Save(gamePath, report.Outlook);
     }
     internal static void SaveJson<T>(string path, T value)
     {

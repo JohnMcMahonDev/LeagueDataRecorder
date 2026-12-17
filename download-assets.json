@@ -21,11 +21,11 @@
   },
   {
     "Id": "whisper",
-    "Name": "Whisper large-v3 Q5",
-    "Path": "models/ggml-large-v3-q5_0.bin",
-    "Url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-q5_0.bin",
-    "Size": 1081140203,
-    "Hash": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+    "Name": "Whisper medium Q5",
+    "Path": "models/ggml-medium-q5_0.bin",
+    "Url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin",
+    "Size": 539212467,
+    "Hash": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
     "Algorithm": "SHA256",
     "Anchor": ""
   },
@@ -38,16 +38,6 @@
     "Hash": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
     "Algorithm": "SHA256",
     "Anchor": ""
-  },
-  {
-    "Id": "emotion",
-    "Name": "audEERING Outlook (non-commercial)",
-    "Path": "models/emotion/audeering/model.onnx",
-    "Url": "https://zenodo.org/records/6221127/files/w2v2-L-robust-12.6bc4a7fd-1.1.0.zip?download=1",
-    "Size": 609889780,
-    "Hash": "76fef8c090addd7fcee60c64e9536ced",
-    "Algorithm": "MD5",
-    "Anchor": "model.onnx"
   },
   {
     "Id": "nemo-runtime",

@@ -34,7 +34,7 @@ internal static class StatBrowser
     internal static readonly string[] ComparisonGroups = ["All metrics", "Combat & damage", "Laning & economy", "Deaths & visits", "Communication"];
     internal static int ComparisonGroup(string metric)
     {
-        if (metric is "Outlook" || new[] { "Comms", "Tracking", "calls", "callouts" }.Any(s =>
+        if (new[] { "Comms", "Tracking", "calls", "callouts" }.Any(s =>
             metric.Contains(s,StringComparison.OrdinalIgnoreCase))) return 4;
         if (metric is "Deaths" or "Solo deaths" or "Picked off" || new[] { "death", "visits", "ganks", "roams" }
             .Any(s => metric.Contains(s,StringComparison.OrdinalIgnoreCase))) return 3;
@@ -84,7 +84,7 @@ internal static class StatBrowser
 }
 
 internal sealed record StatsSnapshot(int Count, int Players, int Wins, int Losses, string Duration, string Detail,
-    string Outlook, string Recent)
+    string Recent)
 {
     internal double? Rate => Wins + Losses == 0 ? null : (double)Wins / (Wins + Losses);
     internal static StatsSnapshot For(IReadOnlyList<AnalysisTeamGame> games)
@@ -101,10 +101,7 @@ internal sealed record StatsSnapshot(int Count, int Players, int Wins, int Losse
             .Select(g => g.Won == true ? 'W' : g.Won == false ? 'L' : '?').ToArray());
         string detail = $"{wins} wins   ·   {losses} losses   ·   {games.Count - wins - losses} unknown results\n" +
             $"Average duration in wins   {Time(games.Where(g => g.Won == true))}    ·    Losses   {Time(games.Where(g => g.Won == false))}\n" +
-            "Recent games run from oldest to newest by recorded date. A question mark means the result is missing.\n" +
-            "Team outlook averages games with comms analysis.";
-        string outlook = GameAnalysis.Average(games.Select(g => g.Outlook)) is double score ?
-            (Math.Clamp(score,0,1)*100).ToString("0.0")+"/100" : "—";
-        return new(games.Count, players, wins, losses, Time(games), detail, outlook, recent);
+            "Recent games run from oldest to newest by recorded date. A question mark means the result is missing.";
+        return new(games.Count, players, wins, losses, Time(games), detail, recent);
     }
 }

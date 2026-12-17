@@ -20,7 +20,7 @@ internal sealed class StatsRibbon : Control
     {
         snapshot = StatsSnapshot.For(games);
         AccessibleName = $"{snapshot.Count} games, {snapshot.Players} players, {snapshot.Rate:P1} win rate, " +
-            $"average duration {snapshot.Duration}, outlook {snapshot.Outlook}, recent games {snapshot.Recent}";
+            $"average duration {snapshot.Duration}, recent games {snapshot.Recent}";
         AccessibleDescription = snapshot.Detail;
         Invalidate();
     }
@@ -51,8 +51,8 @@ internal sealed class StatsRibbon : Control
             Write("Check the team, game type and date filters, or choose a recordings folder on Home.",caption,4*pad,mid,Width-5*pad,mid,AppTheme.Muted);
             return;
         }
-        int[] cut = [0, Width*23/100, Width*39/100, Width*56/100, Width*73/100, Width];
-        for (int i=1;i<5;i++) g.DrawLine(divider,cut[i],pad,cut[i],Height-pad);
+        int[] cut = [0, Width*28/100, Width*47/100, Width*68/100, Width];
+        for (int i=1;i<4;i++) g.DrawLine(divider,cut[i],pad,cut[i],Height-pad);
         void Stat(int col, string label, string value, Color color, int indent=0)
         {
             int left = cut[col]+pad+indent, w = cut[col+1]-left-pad;
@@ -71,8 +71,7 @@ internal sealed class StatsRibbon : Control
         Stat(0,$"Win rate   {s.Wins}W  {s.Losses}L",s.Rate?.ToString("P1") ?? "—", AppTheme.Text,d+pad);
         Stat(1,$"{s.Players} players",$"{s.Count} games",AppTheme.Text);
         Stat(2,"Avg. game time",s.Duration,AppTheme.Text);
-        Stat(3,"Team outlook",s.Outlook,AppTheme.Accent);
-        int start = cut[4]+pad;
+        int start = cut[3]+pad;
         Write(s.Recent.Length == 0 ? "Dates unavailable" : $"Last {s.Recent.Length}   ·   Newest on right",caption,start,mid-Px(27),Width-start-pad,Px(23),AppTheme.Muted);
         int step = Math.Min(Px(28),(Width-start-pad)/10);
         for (int i=0; i<s.Recent.Length && step>Px(5);i++)
